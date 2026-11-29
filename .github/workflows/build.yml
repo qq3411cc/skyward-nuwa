@@ -72,23 +72,27 @@ jobs:
           echo "$P_SHA  pudding.patch" | sha256sum -c -
 
           cd src
+          # pudding v0.5.13 起是 git format 补丁（含 GIT binary patch：词库 .txt、
+          # dict_pinyin.dat、壁纸图），GNU patch 处理不了二进制段会直接返回非 0，
+          # 所以用 git apply；它能把二进制一并还原。
+          git init -q
+          git config user.email "ci@local"
+          git config user.name "ci"
           for P in ../pudding.patch ../patches/skyward-nuwa-extra.patch; do
             echo "== 打 $(basename "$P")"
-            patch -p1 --batch --no-backup-if-mismatch < "$P"
-            if find . -name '*.rej' | head -1 | grep -q .; then
-              echo "!! $(basename "$P") 有冲突："
-              find . -name '*.rej' -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
-              exit 1
-            fi
+            git apply --whitespace=nowarn -p1 "$P"
           done
           # 设备配置用本仓库的：pudding 的 nuwa.toml 是它自己那台机的写法
           cp ../devices/nuwa.toml devices/nuwa.toml
-          # 中文词库：pudding 的补丁里那两个 .txt 是二进制段，patch 重建不了
-          mkdir -p third_party/aosp-pinyin/jni/data
-          cp ../assets/pinyin/rawdict_utf16_65105_freq.txt ../assets/pinyin/valid_utf16.txt \
-             third_party/aosp-pinyin/jni/data/
+          # 词库兜底：git apply 正常会还原，缺了就从 assets/pinyin 补
+          if [ ! -f third_party/aosp-pinyin/jni/data/rawdict_utf16_65105_freq.txt ]; then
+            mkdir -p third_party/aosp-pinyin/jni/data
+            cp ../assets/pinyin/rawdict_utf16_65105_freq.txt ../assets/pinyin/valid_utf16.txt \
+               third_party/aosp-pinyin/jni/data/
+            echo "词库从 assets/pinyin 补上"
+          fi
           ls -l third_party/aosp-pinyin/jni/data/
-          echo "补丁打上了，设备配置已换成本仓库的，词库已补"
+          echo "补丁打上了，设备配置已换成本仓库的"
 
       - name: 交叉编译
         run: |
