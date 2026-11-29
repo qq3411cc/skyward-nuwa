@@ -1,17 +1,10 @@
 name: sync-upstream
 
 # 上游是 kirklin/skyward 本体（本仓库 = 某个 tag + patches/skyward-nuwa-extra.patch）。
-# 这个流程只「检查 + 试打」，不自动改 pin：跨版本常要人看一遍（v0.3.1 → v0.5.0 就有一次大重构）。
-#   1. 读 upstream.json 的 base.tag
-#   2. 查 kirklin/skyward 最新的 semver tag
-#   3. 一样 → 结束
-#   4. 不一样 → 下新源码，--dry-run 试打本仓库补丁
-#      过得去 → 开 issue：补丁链能自动通过，去改 pin 并出包
-#      有冲突 → 开 issue：把失败 hunk 贴出来
-
+# 只做「检查 + 试打 + 开 issue」，不自动改 pin：跨版本常要人看一遍。
 on:
   schedule:
-    - cron: '0 20 * * *'      # 每天 04:00（Asia/Shanghai）
+    - cron: '0 20 * * *'
   workflow_dispatch:
 
 permissions:
@@ -24,70 +17,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 查上游最新 tag
-        id: up
+      - name: 查上游 tag 并试打补丁
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          PINNED=$(jq -r '.base.tag' upstream.json)
-          LATEST=$(gh api "repos/kirklin/skyward/tags" --paginate -q '.[].name' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          echo "钉的=$PINNED 上游最新=$LATEST"
-          echo "pinned=$PINNED" >> "$GITHUB_OUTPUT"
-          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
-
-      - name: 一样就结束
-        if: steps.up.outputs.pinned == steps.up.outputs.latest
-        run: echo "已是最新 ${{ steps.up.outputs.pinned }}，无事可做"
-
-      - name: 试打补丁
-        id: try
-        if: steps.up.outputs.pinned != steps.up.outputs.latest
         run: |
           set -uo pipefail
-          T="${{ steps.up.outputs.latest }}"
-          curl -fL --retry 3 -o up.tar.gz "https://codeload.github.com/kirklin/skyward/tar.gz/refs/tags/$T"
+          PINNED=$(python3 -c "import json;print(json.load(open('upstream.json'))['base']['tag'])")
+          LATEST=$(gh api repos/kirklin/skyward/tags --paginate -q '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "钉的=$PINNED 上游最新=$LATEST"
+          if [ "$PINNED" = "$LATEST" ]; then echo "已是最新，无事可做"; exit 0; fi
+
+          curl -fL --retry 3 -o up.tar.gz "https://codeload.github.com/kirklin/skyward/tar.gz/refs/tags/$LATEST"
           mkdir -p src && tar xzf up.tar.gz -C src --strip-components=1
-          if (cd src && patch -p1 --batch --dry-run < ../patches/skyward-nuwa-extra.patch) > /tmp/dry.log 2>&1; then
-            echo "ok=1" >> "$GITHUB_OUTPUT"
+
+          if (cd src && patch -p1 --batch --dry-run < ../patches/skyward-nuwa-extra.patch) > dry.log 2>&1; then
+            TITLE="上游出了 $LATEST，补丁可自动通过"
+            {
+              echo "钉的是 \`$PINNED\`，上游最新 \`$LATEST\`。"
+              echo
+              echo "本仓库补丁 dry-run 通过。要做："
+              echo "1. 改 \`upstream.json\` 的 \`base.tag\` 为 \`$LATEST\`"
+              echo "2. 改 \`.github/workflows/build.yml\` 两处发布号（default 与 RELEASE 兜底）"
+              echo "3. 推 main 出包，真机验四项"
+            } > body.md
           else
-            echo "ok=0" >> "$GITHUB_OUTPUT"
-            grep -E 'FAILED|Hunk #' /tmp/dry.log | head -40 > /tmp/rej.txt || true
+            grep -E 'FAILED|Hunk #' dry.log | head -40 > rej.txt || true
+            {
+              echo "钉的是 \`$PINNED\`，上游最新 \`$LATEST\`。"
+              echo
+              echo "本仓库补丁打不进，需要人合："
+              echo
+              echo '```'
+              cat rej.txt 2>/dev/null || echo "（dry-run 无输出）"
+              echo '```'
+              echo
+              echo "合完用 \`diff -ruN --exclude=.git --exclude=target <新 tag 干净树> <合好的树> > patches/skyward-nuwa-extra.patch\`"
+            } > body.md
+            TITLE="上游出了 $LATEST，补丁有冲突"
           fi
-          tail -5 /tmp/dry.log || true
 
-      - name: 开 issue（能自动过）
-        if: steps.up.outputs.pinned != steps.up.outputs.latest && steps.try.outputs.ok == '1'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh issue create --title "上游出了 ${{ steps.up.outputs.latest }}，补丁链可自动通过" --body \
-"钉的是 \`${{ steps.up.outputs.pinned }}\`，上游最新 \`${{ steps.up.outputs.latest }}\`。
-
-本仓库补丁 \`patches/skyward-nuwa-extra.patch\` 能干净打在 \`${{ steps.up.outputs.latest }}\` 上（dry-run 通过）。
-
-要做的事：
-1. 改 \`upstream.json\` 的 \`base.tag\` 为 \`${{ steps.up.outputs.latest }}\`
-2. 改 \`.github/workflows/build.yml\` 两处默认发布号（\`default:\` 与 \`RELEASE=\"\"\` 兜底）为去掉 v 的版本号
-3. 推 main 触发构建，真机验四项（解密 /\`/sdcard\`/WLAN/服务链）
-4. 版本号对齐后 rebuild 一次（\`SKYWARD_RELEASE\` 写进二进制，改完要重编）"
-
-      - name: 开 issue（有冲突）
-        if: steps.up.outputs.pinned != steps.up.outputs.latest && steps.try.outputs.ok == '0'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          {
-            echo "钉的是 \`${{ steps.up.outputs.pinned }}\`，上游最新 \`${{ steps.up.outputs.latest }}\`。"
-            echo
-            echo "本仓库补丁打不进 \`${{ steps.up.outputs.latest }}\`，需要人合："
-            echo '```'
-            cat /tmp/rej.txt || echo "（没有输出）"
-            echo '```'
-            echo
-            echo "合完用：\`diff -ruN --exclude=.git --exclude=target <新 tag 干净树> <合好的树> > patches/skyward-nuwa-extra.patch\`"
-          } > body.md
-          gh issue create --title "上游出了 ${{ steps.up.outputs.latest }}，补丁有冲突" --body-file body.md
+          gh issue create --title "$TITLE" --body-file body.md
