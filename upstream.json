@@ -4,12 +4,12 @@
     "tag": "v0.5.0",
     "tarball_sha256": ""
   },
-  "note": "base 是拿来编的上游源码（kirklin/skyward 的 tag）；patches 是 mariusarva/skyward-pudding 的全量补丁。v0.5.13 是最后一个全量补丁（8.9 MB）；v0.5.14 起改成 git diff 增量且基线不同，套不上，所以停在 v0.5.13。词库（third_party/aosp-pinyin/jni/data/*.txt）在补丁里是二进制段，patch 重建不了，由本仓库 assets/pinyin/ 补。tarball_sha256 留空：codeload 现场打包的 tar.gz 不是逐字节稳定的。",
+  "note": "base 是拿来编的上游源码（kirklin/skyward 的 tag）；patches 是 mariusarva/skyward-pudding 的全量补丁（v0.5.16 起重新变成全量；v0.5.14/15 那两个增量已弃用）。本仓库补丁只剩 1 段：把 github.rs 的 LATEST 改成指向本仓库。DNS 兜底自 v0.5.16 起上游自带（FALLBACK = 223.5.5.5 / 119.29.29.29 / 1.1.1.1），不再需要本仓库补。词库在补丁里是二进制段，git apply 会还原，缺了才由 assets/pinyin 补。tarball_sha256 留空：codeload 现场打包不是逐字节稳定的。",
   "patches": {
     "repository": "mariusarva/skyward-pudding",
-    "commit": "84ecafe5d1cb12b6eb27c729d0c9c509cfbb74ef",
-    "path": "patches/skyward-pudding-v0.5.13.patch",
-    "url": "https://raw.githubusercontent.com/mariusarva/skyward-pudding/main/patches/skyward-pudding-v0.5.13.patch",
-    "sha256": "60a07e782c19592bc91969045a8ce9a8cd707fa8b17c031d9c5cdcf845433c7e"
+    "commit": "2759d8ed075a6ef0294f78c7e9b519dad4c40069",
+    "path": "patches/skyward-pudding-v0.5.18.patch",
+    "url": "https://ghfast.top/https://raw.githubusercontent.com/mariusarva/skyward-pudding/main/patches/skyward-pudding-v0.5.18.patch",
+    "sha256": "cd6ac6dfacb61f8f3e2ca3248e90c6ff45daf5b62931b386f25bddc79c5d5051"
   }
 }
