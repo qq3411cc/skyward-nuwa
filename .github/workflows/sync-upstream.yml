@@ -2,9 +2,9 @@ name: sync-upstream
 
 # 上游是 kirklin/skyward 本体（本仓库 = 某个 tag + patches/skyward-nuwa-extra.patch）。
 # 只做「检查 + 试打 + 开 issue」，不自动改 pin：跨版本常要人看一遍。
+# 只在手动触发时跑（Actions 页面 Run workflow，或 gh workflow run sync-upstream.yml）。
+# 定时触发已按要求取消。
 on:
-  schedule:
-    - cron: '0 20 * * *'
   workflow_dispatch:
 
 permissions:
