@@ -9,7 +9,7 @@
     "repository": "mariusarva/skyward-pudding",
     "commit": "84ecafe5d1cb12b6eb27c729d0c9c509cfbb74ef",
     "path": "patches/skyward-pudding-v0.5.13.patch",
-    "url": "https://raw.githubusercontent.com/mariusarva/skyward-pudding/84ecafe5d1cb12b6eb27c729d0c9c509cfbb74ef/patches/skyward-pudding-v0.5.13.patch",
+    "url": "https://raw.githubusercontent.com/mariusarva/skyward-pudding/main/patches/skyward-pudding-v0.5.13.patch",
     "sha256": "60a07e782c19592bc91969045a8ce9a8cd707fa8b17c031d9c5cdcf845433c7e"
   }
 }
