@@ -19,10 +19,6 @@ on:
         description: '写进二进制的发布号，例如 0.2.49'
         required: true
         default: '0.5.13'
-      mode:
-        description: 'source=从源码编译；binary=直接用 assets/bin 里上游预编译的二进制（源码补丁链接不上时用）'
-        required: false
-        default: 'source'
 
 permissions:
   contents: write
@@ -76,11 +72,6 @@ jobs:
           echo "$P_SHA  pudding.patch" | sha256sum -c -
 
           cd src
-          MODE="${{ github.event.inputs.mode || 'source' }}"
-          echo "MODE=$MODE" >> "$GITHUB_ENV"
-          if [ "$MODE" = "binary" ]; then
-            echo "binary 模式：跳过补丁（用 assets/bin 的预编译二进制）"
-          else
           # pudding v0.5.13 起是 git format 补丁（含 GIT binary patch：词库 .txt、
           # dict_pinyin.dat、壁纸图），GNU patch 处理不了二进制段会直接返回非 0，
           # 所以用 git apply；它能把二进制一并还原。
@@ -101,7 +92,6 @@ jobs:
             echo "词库从 assets/pinyin 补上"
           fi
           ls -l third_party/aosp-pinyin/jni/data/
-          fi
           echo "设备配置已换成本仓库的"
 
       - name: 交叉编译
@@ -138,21 +128,11 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/tmp/cc-aarch64.sh
           export SKYWARD_RELEASE="$RELEASE"
           cd src
-          MODE="${MODE:-source}"
-          if [ "$MODE" = "binary" ]; then
-            echo "binary 模式：只编 host 的 skyward-pack"
-            cargo build --release -p skyward-pack
-            echo "BIN=../assets/bin/skyward-v0.5.16-aarch64" >> "$GITHUB_ENV"
-            echo "SYSINIT=../assets/bin/skyward-system-init-v0.5.16-aarch64" >> "$GITHUB_ENV"
-          else
-            cargo build --release -p skyward --target aarch64-linux-android
-            RUSTFLAGS="-C target-feature=+crt-static" \
-              cargo build --release -p skyward-system-init --target aarch64-linux-android \
-              --target-dir target/system-init
-            cargo build --release -p skyward-pack
-            echo "BIN=target/aarch64-linux-android/release/skyward" >> "$GITHUB_ENV"
-            echo "SYSINIT=target/system-init/aarch64-linux-android/release/system-init" >> "$GITHUB_ENV"
-          fi
+          cargo build --release -p skyward --target aarch64-linux-android
+          RUSTFLAGS="-C target-feature=+crt-static" \
+            cargo build --release -p skyward-system-init --target aarch64-linux-android \
+            --target-dir target/system-init
+          cargo build --release -p skyward-pack
 
       - name: 取原厂 recovery 并打包
         run: |
@@ -164,8 +144,8 @@ jobs:
           NAME="skyward-v${RELEASE}-nuwa-OS4.0.5.0.XPCCNXM.img"
           ./target/release/skyward-pack recovery \
             --stock ../stock/recovery.img \
-            --binary "$BIN" \
-            --system-init "$SYSINIT" \
+            --binary target/aarch64-linux-android/release/skyward \
+            --system-init target/system-init/aarch64-linux-android/release/system-init \
             --config devices/nuwa.toml \
             --font resources/fonts/MiSansVF.ttf \
             --mono resources/fonts/KirkMono-Regular.ttf \
