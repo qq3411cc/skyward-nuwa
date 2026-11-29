@@ -18,7 +18,7 @@ on:
       release:
         description: '写进二进制的发布号，例如 0.2.49'
         required: true
-        default: '0.5.0'
+        default: '0.5.13'
 
 permissions:
   contents: write
@@ -52,22 +52,43 @@ jobs:
           BASE_REPO=$(read_pin "d['base']['repository']")
           BASE_TAG=$(read_pin "d['base']['tag']")
           BASE_SHA=$(read_pin "d['base'].get('tarball_sha256','')")
-          echo "上游：$BASE_REPO $BASE_TAG"
+          P_REPO=$(read_pin "d['patches']['repository']")
+          P_COMMIT=$(read_pin "d['patches']['commit']")
+          P_PATH=$(read_pin "d['patches']['path']")
+          P_URL=$(read_pin "d['patches'].get('url','')")
+          P_SHA=$(read_pin "d['patches']['sha256']")
+          echo "上游：$BASE_REPO $BASE_TAG   补丁：$P_REPO $P_COMMIT $P_PATH"
 
           curl -fL --retry 3 -o upstream.tar.gz "https://codeload.github.com/$BASE_REPO/tar.gz/refs/tags/$BASE_TAG"
           if [ -n "$BASE_SHA" ]; then echo "$BASE_SHA  upstream.tar.gz" | sha256sum -c -; fi
           mkdir -p src
           tar xzf upstream.tar.gz -C src --strip-components=1
 
-          cd src
-          echo "== 打 skyward-nuwa-extra.patch"
-          patch -p1 --batch --no-backup-if-mismatch < ../patches/skyward-nuwa-extra.patch
-          if find . -name '*.rej' | head -1 | grep -q .; then
-            echo "!! skyward-nuwa-extra.patch 有冲突："
-            find . -name '*.rej' -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
-            exit 1
+          if [ -n "$P_URL" ]; then
+            curl -fL --retry 3 -o pudding.patch "$P_URL"
+          else
+            curl -fL --retry 3 -o pudding.patch "https://raw.githubusercontent.com/$P_REPO/$P_COMMIT/$P_PATH"
           fi
-          echo "补丁打上了（补丁内含 devices/nuwa.toml 的解密服务配置）"
+          echo "$P_SHA  pudding.patch" | sha256sum -c -
+
+          cd src
+          for P in ../pudding.patch ../patches/skyward-nuwa-extra.patch; do
+            echo "== 打 $(basename "$P")"
+            patch -p1 --batch --no-backup-if-mismatch < "$P"
+            if find . -name '*.rej' | head -1 | grep -q .; then
+              echo "!! $(basename "$P") 有冲突："
+              find . -name '*.rej' -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
+              exit 1
+            fi
+          done
+          # 设备配置用本仓库的：pudding 的 nuwa.toml 是它自己那台机的写法
+          cp ../devices/nuwa.toml devices/nuwa.toml
+          # 中文词库：pudding 的补丁里那两个 .txt 是二进制段，patch 重建不了
+          mkdir -p third_party/aosp-pinyin/jni/data
+          cp ../assets/pinyin/rawdict_utf16_65105_freq.txt ../assets/pinyin/valid_utf16.txt \
+             third_party/aosp-pinyin/jni/data/
+          ls -l third_party/aosp-pinyin/jni/data/
+          echo "补丁打上了，设备配置已换成本仓库的，词库已补"
 
       - name: 交叉编译
         run: |
@@ -91,7 +112,7 @@ jobs:
           if [ -z "$RELEASE" ]; then
             case "$GITHUB_REF" in
               refs/tags/*) RELEASE="${GITHUB_REF#refs/tags/}" ;;
-              *) RELEASE="0.5.0" ;;
+              *) RELEASE="0.5.13" ;;
             esac
           fi
           RELEASE="${RELEASE#v}"

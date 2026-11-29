@@ -2,7 +2,9 @@
 
 小米 13 Pro（`nuwa`，本机系统 OS4.0.5.0.XPCCNXM，Android 17）可用的 Skyward recovery：**data 解密能用了**。
 
-基于 [kirklin/skyward](https://github.com/kirklin/skyward) **v0.5.0**（GPL-3.0）编译。本仓库的改动只有一份补丁 `patches/skyward-nuwa-extra.patch`：nuwa 的解密服务配置、更新源指向本仓库、服务链不中断。控制中心、中文输入法、壁纸、录屏、DNS 兜底与日志持久化这些上游 v0.5.0 已自带。
+基于 [kirklin/skyward](https://github.com/kirklin/skyward) **v0.5.0**（GPL-3.0）+ [mariusarva/skyward-pudding](https://github.com/mariusarva/skyward-pudding) **v0.5.13 全量补丁**编译。本仓库自己的补丁 `patches/skyward-nuwa-extra.patch` 只剩一段：把 `github.rs` 的 `LATEST` 从 pudding 的仓库改成**本仓库**的 `releases/latest`。nuwa 的设备配置（`devices/nuwa.toml`，含 6 条解密服务、每个 service 标 `optional = true`）由本仓库整体提供，不用补丁改。
+
+> v0.5.14 起 pudding 改成 `git diff` 增量且基线不同（跟在 kirklin main 的 v0.5.1 上），套不到 v0.5.0 全量树上，所以停在 v0.5.13。
 
 ## 这一版做了什么
 

@@ -98,6 +98,8 @@ paths = [
 # their highest clock and voltage even while idle, and the phone slowly
 # heats up. It runs before the touch programs, which need none of it.
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/vendor/bin/sh"
 args = ["/vendor/bin/init.kernel.post_boot.sh"]
 libraries = ["/system/lib64", "/vendor/lib64"]
@@ -109,12 +111,16 @@ groups = ["root", "system", "wakelock", "graphics"]
 # turns them into touches on the fts input device; touchsensor tells water,
 # gloves and screen protectors apart with the models in /odm/firmware.
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/odm/bin/touch_report"
 user = "system"
 groups = ["system", "uhid", "input"]
 capabilities = ["SYS_NICE"]
 
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/odm/bin/touchsensor"
 libraries = ["/odm/lib64", "/system/lib64"]
 user = "system"
@@ -128,6 +134,8 @@ groups = ["system", "uhid", "input"]
 
 # 安全世界回连 Android 走这个守护进程注册的监听，没有它密钥服务一把钥匙都用不了。
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/vendor/bin/qseecomd"
 libraries = ["/system/lib64", "/vendor/lib64"]
 ready_property = "vendor.sys.listeners.registered"
@@ -137,6 +145,8 @@ groups = ["root", "drmrpc"]
 # 密钥服务：硬件包起来的密钥只有它能用。同一个程序还提供远程证明、安全时钟与
 # 共享密钥，手机把它们描述成另外三条服务。
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/vendor/bin/hw/android.hardware.security.keymint-service-qti"
 libraries = ["/system/lib64", "/vendor/lib64"]
 ready_service = "android.hardware.security.keymint.IKeyMintDevice/default"
@@ -150,6 +160,8 @@ groups = ["system", "drmrpc"]
 
 # 旧式硬件服务的目录。recovery 自己不带，用装机系统里的那个程序跑在装机系统的库上。
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/mnt/system_ext/bin/hwservicemanager"
 libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/mnt/system_ext/lib64"]
 ready_property = "hwservicemanager.ready"
@@ -158,6 +170,8 @@ groups = ["system", "readproc"]
 
 # 凭据服务：由安全世界校验锁屏密码，也是唯一能给出密钥服务要的那张凭据的东西。
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
 libraries = ["/system/lib64", "/vendor/lib64"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
@@ -166,6 +180,8 @@ groups = ["system"]
 
 # 启动控制，报出 bootloader 下次启动哪个槽位并切换它，写 bootloader 读的地方。
 [[service]]
+# 一个程序没起来只是它那个功能缺席，不该拖死整条恢复（services.rs 的 optional）
+optional = true
 path = "/vendor/bin/hw/android.hardware.boot@1.2-service"
 libraries = ["/system/lib64", "/vendor/lib64"]
 ready_hardware_service = "android.hardware.boot@1.2::IBootControl/default"
