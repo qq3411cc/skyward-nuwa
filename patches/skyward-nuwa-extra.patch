@@ -1,361 +1,135 @@
---- a/crates/skyward/src/main.rs
-+++ b/crates/skyward/src/main.rs
-@@ -889,6 +889,30 @@
- #[cfg(target_os = "android")]
- const NOBODY: u32 = u32::MAX;
- 
-+/// Keep a copy of the log where the system that follows can read it. The
-+/// metadata partition is mounted read-only, so it is opened to writing for
-+/// the copy and closed again, as the display notes are: the log itself
-+/// stays in the ramdisk, which the next boot takes with it.
-+#[cfg(target_os = "android")]
-+fn mirror_the_log() {
-+    std::thread::spawn(|| {
-+        let metadata = Path::new("/metadata");
-+        let at = metadata.join("skyward/recovery.log");
-+        loop {
-+            std::thread::sleep(std::time::Duration::from_secs(5));
-+            if !skyward_block::mount::is_mount_point(metadata).unwrap_or(false) {
-+                continue;
-+            }
-+            let _ = skyward_block::mount::remount_writable(metadata, true);
-+            if let Some(folder) = at.parent() {
-+                let _ = std::fs::create_dir_all(folder);
-+            }
-+            let _ = std::fs::copy(skyward_sys::LOG, &at);
-+            let _ = skyward_block::mount::remount_writable(metadata, false);
-+        }
-+    });
-+}
-+
- /// The switch that has the kernel pass the firmware requests it cannot
- /// answer itself on to ueventd.
- #[cfg(target_os = "android")]
-@@ -956,6 +980,7 @@
-         std::fs::set_permissions(skyward_sys::RUN, std::fs::Permissions::from_mode(0o755))
-             .with_context(|| format!("open {} to the recovery's other users", skyward_sys::RUN))?;
-         skyward_sys::keep_log(Path::new(skyward_sys::LOG))?;
-+        mirror_the_log();
-         // A recovery that ended with a function of its own in the port took
-         // the port with it; going through "none" takes that function off.
-         if skyward_sys::prop("sys.usb.state").is_some_and(|s| s != "adb") {
-
---- a/crates/skyward/src/remember.rs
-+++ b/crates/skyward/src/remember.rs
-@@ -37,15 +37,26 @@
- }
- 
- /// Do `work` with the partition writable, and read-only again afterwards.
-+///
-+/// The partition is mounted read-only and taken away again as soon as it has
-+/// been read, so it is often not there when this is called: it is mounted here,
-+/// as `read` does, and taken away again afterwards. Writing without that went
-+/// to the ramdisk, and the lock was gone at the next start (2026-11-16).
- fn writable<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-     let at = Path::new(METADATA);
-     let mounted = skyward_block::mount::is_mount_point(at)?;
--    if mounted {
--        skyward_block::mount::remount_writable(at, true).context("make /metadata writable")?;
-+    if !mounted
-+        && skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)
-+            .is_err()
-+    {
-+        return work();
-     }
--    let done = work();
--    if mounted {
--        let _ = skyward_block::mount::remount_writable(at, false);
-+    let done = skyward_block::mount::remount_writable(at, true)
-+        .context("make /metadata writable")
-+        .and_then(|()| work());
-+    let _ = skyward_block::mount::remount_writable(at, false);
-+    if !mounted {
-+        let _ = skyward_block::mount::umount(at);
-     }
-     done
- }
-@@ -78,17 +89,19 @@
- pub const OPTED_OUT: &str = "/metadata/skyward/no-remember";
- 
- /// Leave the mark that the switch was turned off.
--pub fn opt_out() -> std::io::Result<()> {
--    let _ = skyward_block::mount::remount_writable(std::path::Path::new("/metadata"), true);
--    let written = std::fs::write(OPTED_OUT, b"");
--    let _ = skyward_block::mount::remount_writable(std::path::Path::new("/metadata"), false);
--    written
-+///
-+/// Written the same way as the lock itself: through `writable`, which mounts the
-+/// partition when it is not there. Writing it to a ramdisk that is not the
-+/// partition left the switch's choice forgotten at the next start (2026-11-16).
-+pub fn opt_out() -> Result<()> {
-+    writable(|| std::fs::write(OPTED_OUT, b"").with_context(|| format!("write {OPTED_OUT}")))
- }
- 
- /// Take the mark away: the switch was turned on.
--pub fn opt_in() -> std::io::Result<()> {
--    let _ = skyward_block::mount::remount_writable(std::path::Path::new("/metadata"), true);
--    let taken = std::fs::remove_file(OPTED_OUT).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
--    let _ = skyward_block::mount::remount_writable(std::path::Path::new("/metadata"), false);
--    taken
-+pub fn opt_in() -> Result<()> {
-+    writable(|| match std::fs::remove_file(OPTED_OUT) {
-+        Ok(()) => Ok(()),
-+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-+        Err(e) => Err(e).with_context(|| format!("remove {OPTED_OUT}")),
-+    })
- }
-
---- a/crates/skyward/src/services.rs
-+++ b/crates/skyward/src/services.rs
-@@ -60,11 +60,22 @@
- pub fn start(programs: &[Started], libraries: Option<&Path>) -> Result<()> {
-     let known = accounts();
-     for program in programs {
--        let (s, who, given) = readied(program, libraries, &known)?;
-+        // One program that cannot be started is a reason in the log, not the
-+        // end of the ones after it, which are what the phone is brought up for.
-+        let (s, who, given) = match readied(program, libraries, &known) {
-+            Ok(readied) => readied,
-+            Err(e) => {
-+                skyward_sys::kmsg(&format!("{e:#}"))?;
-+                continue;
-+            }
-+        };
-         if s.oneshot {
-             let status = to_its_end(&s, &who, &given)?;
--            ensure!(status.success(), "{} {} ended: {status}", s.path, s.args.join(" "));
--            skyward_sys::kmsg(&format!("ran {} {}", s.path, s.args.join(" ")))?;
-+            if status.success() {
-+                skyward_sys::kmsg(&format!("ran {} {}", s.path, s.args.join(" ")))?;
-+            } else {
-+                skyward_sys::kmsg(&format!("{} {} ended: {status}", s.path, s.args.join(" ")))?;
-+            }
-             continue;
-         }
-         if program.anew {
-@@ -84,10 +95,14 @@
+diff -ruN
+--- a/crates/skyward/src/services.rs	2026-11-22 05:05:31.000000000 +0000
++++ b/crates/skyward/src/services.rs	2026-11-29 10:18:25.043541477 +0000
+@@ -81,7 +81,10 @@
+         let waiting = s.clone();
          let name = Path::new(&s.path).file_name().map_or_else(|| s.path.clone(), |n| n.to_string_lossy().into_owned());
          thread::Builder::new().name(name).spawn(move || supervise(&s, &who, &given)).context("start a supervising thread")?;
-         let waited = Instant::now();
 -        ready(&waiting)?;
--        // How long this program took to say it was up, which is what the
--        // bring-up waits on, one program after another.
--        skyward_sys::kmsg(&format!("{} was ready in {:.2} s", waiting.path, waited.elapsed().as_secs_f64()))?;
-+        // A program that does not come up leaves its feature missing, not the
-+        // whole recovery: what follows is said and the next one is started.
-+        match ready(&waiting) {
-+            // How long this program took to say it was up, which is what the
-+            // bring-up waits on, one program after another.
-+            Ok(()) => skyward_sys::kmsg(&format!("{} was ready in {:.2} s", waiting.path, waited.elapsed().as_secs_f64()))?,
-+            Err(e) => skyward_sys::kmsg(&format!("{}: {e:#}", waiting.path))?,
++        // 一个程序没起来只是它那个功能缺席，不该拖死整条恢复：记下来，起下一个。
++        if let Err(e) = ready(&waiting) {
++            skyward_sys::kmsg(&format!("{}: {e:#}", waiting.path))?;
 +        }
      }
      Ok(())
  }
-
---- a/crates/skyward/src/ui.rs
-+++ b/crates/skyward/src/ui.rs
-@@ -906,7 +906,13 @@
-         };
-         (c.user, keys)
-     });
-+    let nothing_waits = waiting.is_none();
-     app.data_waiting(waiting);
-+    if nothing_waits {
-+        // Nothing is closed: the decrypt page has nothing to ask, so the menu
-+        // is what to show rather than a page saying it is done.
-+        app.decrypted();
-+    }
-     Ok(())
- }
- 
-@@ -2841,10 +2847,11 @@
-                     }
-                 }
-                 self.attempt_was_remembered = false;
--                self.last_credential = None;
--                // Everything the recovery can open is open: the decrypt page
--                // has done its work and the menu is what to show.
--                if self.closed.is_empty() {
-+                // `last_credential` stays: the switch on the decrypt page writes
-+                // it out when it is turned on after the files opened.
-+                // The owner's own files being open is what the menu needs; the
-+                // decrypt page has done its work and steps aside.
-+                if self.app.state.data.storage_open() {
-                     skyward_sys::kmsg("the decrypt page is done; the menu shows")?;
-                     self.app.decrypted();
-                 }
-@@ -3258,7 +3265,19 @@
-                     let _ = crate::remember::opt_out();
-                 } else {
-                     let _ = crate::remember::opt_in();
--                    skyward_sys::kmsg("the screen lock is kept once it opens the user's files")?;
-+                    // Turned on after the files opened: what opened them is
-+                    // written out here, or nothing would be kept until the next
-+                    // start asks for it again.
-+                    match self.last_credential.clone() {
-+                        Some(credential) => match crate::remember::write(&credential) {
-+                            Ok(()) => {
-+                                self.remembered = Some(credential);
-+                                skyward_sys::kmsg("the screen lock is kept for the starts that follow")?;
-+                            }
-+                            Err(e) => skyward_sys::kmsg(&format!("the screen lock was not kept: {e:#}"))?,
-+                        },
-+                        None => skyward_sys::kmsg("the screen lock is kept once it opens the user's files")?,
-+                    }
-                 }
-             }
-             Effect::WlanAuto(on) => {
-
---- a/crates/skyward-net/src/dns.rs
-+++ b/crates/skyward-net/src/dns.rs
-@@ -13,6 +13,11 @@
- /// How long a server gets to answer.
- const WAIT: Duration = Duration::from_secs(3);
- 
-+/// The servers to ask when the network's own answer nothing: a recovery has no
-+/// resolver of its own to fall back on, and some routers answer none at all,
-+/// while the way out to these is open.
-+const PUBLIC: [Ipv4Addr; 3] = [Ipv4Addr::new(223, 5, 5, 5), Ipv4Addr::new(119, 29, 29, 29), Ipv4Addr::new(8, 8, 8, 8)];
-+
- /// A question for the IPv4 addresses of `host`, numbered `id`.
- pub fn question(id: u16, host: &str) -> Result<Vec<u8>> {
-     let name = Name::from_ascii(host).with_context(|| format!("{host} is not a name DNS knows"))?;
-@@ -77,7 +82,14 @@
-     if let Ok(address) = host.parse::<Ipv4Addr>() {
-         return Ok(vec![address]);
-     }
--    let servers: Vec<SocketAddrV4> = servers.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
-+    // The network's own first, then those that answer where it answers none.
-+    let mut asked: Vec<Ipv4Addr> = servers.to_vec();
-+    for extra in PUBLIC {
-+        if !asked.contains(&extra) {
-+            asked.push(extra);
-+        }
-+    }
-+    let servers: Vec<SocketAddrV4> = asked.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
-     ask_in_turn(host, &servers)
- }
- 
-
---- a/crates/skyward-net/src/github.rs
-+++ b/crates/skyward-net/src/github.rs
-@@ -5,11 +5,9 @@
+diff -ruN
+--- a/crates/skyward-net/src/github.rs	2026-11-22 05:05:31.000000000 +0000
++++ b/crates/skyward-net/src/github.rs	2026-11-29 10:18:25.043541477 +0000
+@@ -5,7 +5,7 @@
  use serde::Deserialize;
  
  /// Where GitHub answers which release of Skyward is the newest.
--/// Our own releases, not upstream's: upstream's newest is ahead of this fork
--/// in its numbering and carries builds this phone does not run, and the page
--/// offered it as the newest. Our zips are named `skyward-v<tag>-pudding-…`, so
--/// the codename match below finds them.
--pub const LATEST: &str = "https://api.github.com/repos/mariusarva/skyward-pudding/releases/latest";
-+/// 本仓库的发布，不是上游的：上游的编号在这个 fork 之前，且带的是这台机器不跑的构建。
-+/// 资产名按 `skyward-v<tag>-nuwa-…` 命名，下面的 codename 匹配才找得到。
+-pub const LATEST: &str = "https://api.github.com/repos/kirklin/skyward/releases/latest";
 +pub const LATEST: &str = "https://api.github.com/repos/qq3411cc/skyward-nuwa/releases/latest";
  
  /// The version of GitHub's API the answer is read as.
  const API_VERSION: &str = "2022-11-28";
-
---- a/crates/skyward-ui/src/app/decrypt.rs
-+++ b/crates/skyward-ui/src/app/decrypt.rs
-@@ -86,7 +86,10 @@
-     /// show. Called once what was entered opened the owner's own files, so that
-     /// the page does not stay in front of a partition that is already open.
-     pub fn decrypted(&mut self) {
--        if !matches!(self.state.data, Data::Open) {
-+        // The owner's own files are what the menu needs: another user's that
-+        // still wait on their screen lock are not the menu's business, so the
-+        // page steps aside as soon as the owner's are open.
-+        if !self.state.data.storage_open() {
-             return;
-         }
-         // The partition is open, so the decrypt page has done its work: the
-
---- a/crates/skyward-ui/src/app/draw.rs
-+++ b/crates/skyward-ui/src/app/draw.rs
-@@ -733,7 +733,12 @@
-             match strip {
-                 // The strip under the bar is veiled with it, and the list
-                 // thins out below the strip.
--                Some((p, top)) => widgets::strip_mask(out, t, frame.bg, bar, top.round(), top.round() + p.canvas.h as f32),
-+                Some((p, top)) => {
-+                    // 列表从内容顶部开始；页面滚起来时，条与列表之间那段也要盖上，
-+                    // 否则跨在边界上的第一行会露出半截。
-+                    let rows_top = (frame.content_top - offset).max(top + p.canvas.h as f32);
-+                    widgets::strip_mask(out, t, frame.bg, bar, top.round(), rows_top.round())
-+                }
-                 None => {
-                     let stops = if frame.hero.is_some() { &widgets::ABOUT_BAR_MASK[..] } else { &widgets::BAR_MASK[..] };
-                     widgets::bar_mask(out, t, stops, frame.bg, bar);
-
---- a/crates/skyward-ui/src/avatar.rs
-+++ b/crates/skyward-ui/src/avatar.rs
-@@ -140,8 +140,16 @@
- pub fn device_name(global: &Path, secure: &Path, model: Option<&str>) -> Option<String> {
-     let chosen = named(global, b"device_name").filter(|name| Some(name.as_str()) != model);
-     chosen
--        .or_else(|| named(secure, b"bluetooth_name"))
--        .or_else(|| named(secure, b"device_name"))
-+        .or_else(|| named(secure, b"bluetooth_name").filter(|name| !reads_as_a_package(name)))
-+        .or_else(|| named(secure, b"device_name").filter(|name| !reads_as_a_package(name)))
-+}
+diff -ruN
+--- a/devices/nuwa.toml	2026-11-22 05:05:31.000000000 +0000
++++ b/devices/nuwa.toml	2026-11-29 10:18:25.055541477 +0000
+@@ -22,6 +22,16 @@
+ # modules.load lists, as on the 13 Ultra.
+ load = ["fts_touch_spi"]
+ 
++# 固件镜像所在的 modem 分区：安全世界的程序（keymint 的 TA）由 qseecomd 从
++# /vendor/firmware_mnt/image 加载，原厂 recovery 不挂它。
++[firmware]
++partition = "modem"
 +
-+/// `com.xiaomi.bluetooth` 这种：全是小写字母、数字与点，且带点，是包名而不是名字。
-+fn reads_as_a_package(name: &str) -> bool {
-+    name.contains('.')
-+        && name
-+            .bytes()
-+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
- }
++# persist 由安全世界通过 qseecomd 注册的监听写入，其中就有不能回滚的密钥要用的
++# 文件（本机 /mnt/vendor/persist/keytemp/keyinfo.txt、tee_priv_key）。
++[partitions]
++mounted = ["persist"]
++
+ # What /odm/etc/init/vendor.xiaomi.hw.touchfeature@1.0-service.rc hands to
+ # the system user on boot, which has the same chown and chmod lines as the
+ # 13 Ultra's: the touch layer's own nodes, its switches and the driver's
+@@ -110,6 +120,58 @@
+ user = "system"
+ groups = ["system", "uhid", "input"]
  
- /// The string kept after `key` in the settings file at `path`.
-@@ -157,7 +165,19 @@
- /// `0x05`。所以别看内容猜 base64，看类型（真机实测 2026-11-24：😀测试 存成
- /// `2D3eAG1Li9U=`，小米17 与 MyPhoneName1 都是明文）。
- fn kept(bytes: &[u8], key: &[u8]) -> Option<String> {
--    let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
-+    // 只认「从字符串开头起」的 key：同样的字节会出现在更长的键里，比如
-+    // `easy_tether_device_name_record_connecting`，从那里往后读会读到别的字符串。
-+    let mut at = None;
-+    let mut from = 0;
-+    while let Some(found) = bytes[from..].windows(key.len()).position(|w| w == key) {
-+        let i = from + found;
-+        if i >= 2 && bytes[i - 2] == 0 && bytes[i - 1] as usize == key.len() {
-+            at = Some(i + key.len());
-+            break;
-+        }
-+        from = i + 1;
-+    }
-+    let at = at?;
-     let mut i = at;
-     // A slash may follow the key, as the phone's own format writes it.
-     while i < bytes.len() && bytes[i] == b'/' {
-
---- a/crates/skyward-ui/src/pages.rs
-+++ b/crates/skyward-ui/src/pages.rs
-@@ -354,7 +354,8 @@
-     out.extend(hits(&footer.rows, &footer_opens));
-     // However little it holds, the page scrolls far enough to fold its bar
-     // away.
--    let height = fitted(t, footer.bottom).max(t.m.h as u32);
-+    // 末尾留一格：滚到底时最后一排不该贴着屏幕边被切掉。
-+    let height = fitted(t, footer.bottom + t.m.card_gap).max(t.m.h as u32);
-     Frame { back: false, ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, t.m.content_top) }
- }
++# 解密 data 要的厂商服务。本机（nuwa / OS4.0.5.0.XPCCNXM）核对过：
++# /vendor/bin/qseecomd、/vendor/bin/hw/android.hardware.security.keymint-service-qti、
++# /vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti、
++# /system_ext/bin/hwservicemanager、/vendor/bin/hw/android.hardware.boot@1.2-service
++# 全部存在；gatekeeper 是旧的 HIDL 1.0 那一类，所以要先起 hwservicemanager。
++
++# 安全世界回连 Android 走这个守护进程注册的监听，没有它密钥服务一把钥匙都用不了。
++[[service]]
++path = "/vendor/bin/qseecomd"
++libraries = ["/system/lib64", "/vendor/lib64"]
++ready_property = "vendor.sys.listeners.registered"
++user = "root"
++groups = ["root", "drmrpc"]
++
++# 密钥服务：硬件包起来的密钥只有它能用。同一个程序还提供远程证明、安全时钟与
++# 共享密钥，手机把它们描述成另外三条服务。
++[[service]]
++path = "/vendor/bin/hw/android.hardware.security.keymint-service-qti"
++libraries = ["/system/lib64", "/vendor/lib64"]
++ready_service = "android.hardware.security.keymint.IKeyMintDevice/default"
++registers = [
++    "android.hardware.security.keymint.IRemotelyProvisionedComponent/default",
++    "android.hardware.security.secureclock.ISecureClock/default",
++    "android.hardware.security.sharedsecret.ISharedSecret/default",
++]
++user = "system"
++groups = ["system", "drmrpc"]
++
++# 旧式硬件服务的目录。recovery 自己不带，用装机系统里的那个程序跑在装机系统的库上。
++[[service]]
++path = "/mnt/system_ext/bin/hwservicemanager"
++libraries = ["/mnt/system/system/lib64/bootstrap", "/mnt/system/system/lib64", "/mnt/system_ext/lib64"]
++ready_property = "hwservicemanager.ready"
++user = "system"
++groups = ["system", "readproc"]
++
++# 凭据服务：由安全世界校验锁屏密码，也是唯一能给出密钥服务要的那张凭据的东西。
++[[service]]
++path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service-qti"
++libraries = ["/system/lib64", "/vendor/lib64"]
++ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
++user = "system"
++groups = ["system"]
++
++# 启动控制，报出 bootloader 下次启动哪个槽位并切换它，写 bootloader 读的地方。
++[[service]]
++path = "/vendor/bin/hw/android.hardware.boot@1.2-service"
++libraries = ["/system/lib64", "/vendor/lib64"]
++ready_hardware_service = "android.hardware.boot@1.2::IBootControl/default"
++user = "root"
++groups = ["root"]
++
+ # WLAN: the same converged node in the device tree as the 13 Ultra's, which
+ # names no one chip. The phone's own modules.load lists qca_cld3_kiwi,
+ # qca_cld3_kiwi_v2 and qca_cld3_qca6490 and blocks none of them; the 13
+@@ -123,17 +185,26 @@
+ writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+ firmware = [
+     { name = "wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini", path = "/vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini" },
+-    { name = "wlan/qca_cld/kiwi_v2/wlan_mac.bin", partition = "persist", path = "kiwi_v2/wlan_mac.bin" },
++    # persist 已经由 [partitions] 挂在 /mnt/vendor/persist，直接从这里读：让
++    # skyward 自己去挂会撞上「已经挂过」，mount 返回 EBUSY，WLAN 整条起不来。
++    { name = "wlan/qca_cld/kiwi_v2/wlan_mac.bin", path = "/mnt/vendor/persist/kiwi_v2/wlan_mac.bin" },
+ ]
+ interface = "wlan0"
+ supplicant = "/vendor/bin/hw/wpa_supplicant"
+-libraries = ["/vendor/lib64", "/system/lib64"]
++# wpa_supplicant 跑在 recovery 自己的库上，厂商分区的那份排在后面：厂商分区
++# 带着最底层那几个库的自己一份，程序加载了它就不被 recovery 的服务目录认了。
++libraries = ["/system/lib64", "/vendor/lib64"]
+ service = "android.hardware.wifi.supplicant.ISupplicant/default"
+ probe = "http://connect.rom.miui.com/generate_204"
  
-@@ -714,10 +715,11 @@
-     let (c, l) = (page(cx), cx.state.lang);
-     match &cx.state.data {
-         Data::Locked { user, keys, checking } => code(cx, c, *user, *keys, *checking),
--        // Without a lock kept, the page the start opens on is the one to type
--        // it into: nothing turns while the phone's own parts come up, and the
--        // keyboard takes nothing until the lock is known.
--        Data::Closed | Data::Opening if !cx.state.remember => code(cx, c, 0, Keys::Digits, true),
-+        // The keyboard is not put up before the lock is known to be needed: the
-+        // start would otherwise show it for the seconds the partition takes to
-+        // open, and a phone that keeps no lock never needs it at all. The page
-+        // says what it is doing instead, and steps aside once the files are
-+        // open (2026-11-16).
-         Data::Closed | Data::Opening => data_status(
-             cx,
-             c,
+ # The update server the stock updater of the Chinese system asks.
+ [update]
+ server = "https://update.miui.com/updates/miotaV3.php"
++# 注意：这一项当前不被读取。pudding 的补丁把更新地址硬编码在了
++# crates/skyward-net/src/github.rs 的 LATEST 常量里（Task::CheckSkyward 也不带 at），
++# 本仓库的补丁已经把那个常量改成本仓库的 releases/latest。这里留着是为了上游哪天
++# 恢复「可配置更新源」时能直接接上。
++skyward = "https://gh-proxy.com/https://raw.githubusercontent.com/qq3411cc/skyward-nuwa/main/docs/update.json"
+ 
+ # The stock build the recovery is made on: the Chinese system's
+ # OS3.0.312.0, whose full update package on the phone maker's own download

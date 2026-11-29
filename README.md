@@ -2,7 +2,7 @@
 
 小米 13 Pro（`nuwa`，本机系统 OS4.0.5.0.XPCCNXM，Android 17）可用的 Skyward recovery：**data 解密能用了**。
 
-基于 [kirklin/skyward](https://github.com/kirklin/skyward) v0.2.0（GPL-3.0）自编译，补丁与自用改动沿用 [mariusarva/skyward-pudding](https://github.com/mariusarva/skyward-pudding) 的做法，设备配置按本机重做。
+基于 [kirklin/skyward](https://github.com/kirklin/skyward) **v0.5.0**（GPL-3.0）编译。本仓库的改动只有一份补丁 `patches/skyward-nuwa-extra.patch`：nuwa 的解密服务配置、更新源指向本仓库、服务链不中断。控制中心、中文输入法、壁纸、录屏、DNS 兜底与日志持久化这些上游 v0.5.0 已自带。
 
 ## 这一版做了什么
 
@@ -69,16 +69,11 @@ sha256sum -c SHA256SUMS
 
 ```sh
 # 1) 取上游
-curl -L -o skyward.tar.gz https://codeload.github.com/kirklin/skyward/tar.gz/refs/tags/v0.3.1
-tar xzf skyward.tar.gz && cd skyward-0.3.1
+curl -L -o skyward.tar.gz https://codeload.github.com/kirklin/skyward/tar.gz/refs/tags/v0.5.0
+tar xzf skyward.tar.gz && cd skyward-0.5.0
 
-# 2) 打补丁（mariusarva/skyward-pudding 那一份，按提交钉死），再打本仓库的补丁
-curl -L -o ../skyward.patch \
-  https://raw.githubusercontent.com/mariusarva/skyward-pudding/cf1790084c1030e654afa5519e9a98285aa86802/patches/skyward-pudding-v0.3.10.patch
-echo "9ae566a376a7189ee19e6a829d7f91b279c67493943bbc39c7ac28d8c0fe560d  ../skyward.patch" | sha256sum -c -
-patch -p1 < ../skyward.patch
+# 2) 打本仓库的补丁（含 devices/nuwa.toml 的解密服务配置）
 patch -p1 < ../patches/skyward-nuwa-extra.patch
-cp ../devices/nuwa.toml devices/nuwa.toml
 
 # 3) 交叉编译（NDK r29 + cargo-ndk）
 rustup target add aarch64-linux-android
@@ -112,44 +107,41 @@ python3 tools/payload_get.py "<ota.zip 直链>" recovery recovery_stock.img \
 
 ## 上游更新了怎么办
 
-代码 = **上游源码的某个 tag** + **mariusarva/skyward-pudding 的补丁** + **本仓库的补丁**。三者都钉死在 `upstream.json`：
+代码 = **上游源码的某个 tag** + **本仓库的补丁**，钉死在 `upstream.json`：
 
 ```json
 {
-  "base":    { "repository": "kirklin/skyward", "tag": "v0.3.1", "tarball_sha256": "4b5e8570…" },
-  "patches": { "repository": "mariusarva/skyward-pudding", "commit": "2bbb3ac1…",
-               "path": "patches/skyward-pudding-v0.3.10.patch", "sha256": "da428b14…" }
+  "base": { "repository": "kirklin/skyward", "tag": "v0.5.0", "tarball_sha256": "" }
 }
 ```
 
-构建只读这个文件：源码包哈希或补丁哈希对不上直接失败，不硬写任何版本号。
+构建只读这个文件。`tarball_sha256` 留空：codeload 现场打包的 tar.gz 不是逐字节稳定的。
 
-**自动**：`.github/workflows/sync-upstream.yml` 每天 04:00 查一次上游 `patches/` 目录，取版本号最大的那个补丁：
+**自动**：`.github/workflows/sync-upstream.yml` 每天 04:00 查一次 kirklin/skyward 的最新 tag：
 
 - 与钉的一样 → 结束
-- 不一样 → 下新补丁，先 `--dry-run` 试打「新补丁 + `patches/skyward-nuwa-extra.patch`」
-  - 都过得去 → 改 `upstream.json` 的 `commit` / `path` / `sha256`，提交，再 `gh workflow run build.yml` 出包
-  - 有冲突 → 开 issue 把 `Hunk #N FAILED` 贴出来，运行标红等人合
+- 不一样 → 下新源码，`--dry-run` 试打本仓库补丁
+  - 过得去 → 开 issue 提示改 pin 并出包（不自动改：跨版本常要人看一遍）
+  - 有冲突 → 开 issue 把 `Hunk #N FAILED` 贴出来
 
 **手动**：
 
 ```sh
-scripts/sync-upstream.sh                  # 查最新补丁，与钉的比
-scripts/sync-upstream.sh v0.2.52          # 指定补丁版本试打，报冲突位置
-scripts/sync-upstream.sh v0.2.52 --write  # 打得进去就写回 upstream.json
+scripts/sync-upstream.sh          # 查 kirklin 最新 tag，与钉的比
+scripts/sync-upstream.sh v0.5.0   # 指定 tag 试打，报冲突位置
 ```
 
 合完冲突后重出补丁的办法见 `docs/开发记录.md`。
 
 ## 版本号与「版本更新」
 
-发布号（写进二进制的 `SKYWARD_RELEASE`）**对齐 mariusarva/skyward-pudding 的补丁版本**，当前是 `0.5.7`。代码 = kirklin/skyward `v0.5.0` + `skyward-pudding-v0.5.7.patch`。中文词库由本仓库 `assets/pinyin/` 补上（pudding 的补丁里那是二进制，patch 重建不了）。
+发布号（写进二进制的 `SKYWARD_RELEASE`）**对齐上游 kirklin/skyward 的 tag**，当前 `0.5.0`——代码就是 `v0.5.0` + 本仓库补丁。
 
 恢复里点「版本更新」问的是 **`https://api.github.com/repos/qq3411cc/skyward-nuwa/releases/latest`**：
 
-- pudding 的补丁把更新地址硬编码成了 `github.rs` 的 `LATEST` 常量（`Task::CheckSkyward` 也不带 `at`），所以 `devices/nuwa.toml` 的 `[update] skyward` 不会被读；
-- 本仓库补丁把那个常量改成了本仓库的 `releases/latest`；
-- 资产名必须符合更新器的规则 `skyward-{tag}-{codename}-`，即 `skyward-v0.3.10-nuwa-OS4.0.5.0.XPCCNXM.zip`，Release tag 就是 `v0.3.10`。
+- 上游把地址写成 `github.rs` 的 `LATEST` 常量（`Task::CheckSkyward` 不带 `at`），`devices/nuwa.toml` 的 `[update] skyward` 不会被读；
+- 本仓库补丁把那个常量改成 `qq3411cc/skyward-nuwa/releases/latest`；
+- 资产名必须符合更新器的规则 `skyward-{tag}-{codename}-`，即 `skyward-v0.5.0-nuwa-OS4.0.5.0.XPCCNXM.zip`，Release tag 就是 `v0.5.0`。
 
 `docs/update.json` 仍由 CI 改写，但已经没人读它，留着是为了上游哪天恢复「可配置更新源」时能直接接上。
 
@@ -169,4 +161,4 @@ scripts/sync-upstream.sh v0.2.52 --write  # 打得进去就写回 upstream.json
 
 ## 许可
 
-沿用上游 GPL-3.0。本仓库的设备配置、脚本与文档同样以 GPL-3.0 发布；补丁取自 [mariusarva/skyward-pudding](https://github.com/mariusarva/skyward-pudding)（GPL-3.0，按提交钉死并核对 SHA-256），镜像内含 AOSP recovery 组件与 Skyward，来源与修改见 `docs/开发记录.md`。
+沿用上游 GPL-3.0。本仓库的设备配置、脚本与文档同样以 GPL-3.0 发布；补丁为本仓库自写（同样 GPL-3.0），镜像内含 AOSP recovery 组件与 Skyward，来源与修改见 `docs/开发记录.md`。
