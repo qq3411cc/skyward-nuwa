@@ -1,6 +1,8 @@
+diff --git a/crates/skyward-net/src/github.rs b/crates/skyward-net/src/github.rs
+index 3f92ee2..f39efa0 100644
 --- a/crates/skyward-net/src/github.rs
 +++ b/crates/skyward-net/src/github.rs
-@@ -9,7 +9,7 @@
+@@ -9,7 +9,7 @@ use serde::Deserialize;
  /// in its numbering and carries builds this phone does not run, and the page
  /// offered it as the newest. Our zips are named `skyward-v<tag>-pudding-…`, so
  /// the codename match below finds them.
@@ -9,3 +11,175 @@
  
  /// The version of GitHub's API the answer is read as.
  const API_VERSION: &str = "2022-11-28";
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index f587586..3a0c5ec 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -1026,7 +1026,7 @@ struct Pending {
+ }
+ 
+ /// Start installing the package the system asked for.
+-fn install_asked(programs: &[Service], app: &App, pending: Pending) -> Result<Installer> {
++fn install_asked(programs: &[Service], app: &App, cfg: &DeviceConfig, pending: Pending) -> Result<Installer> {
+     if pending.needs == Needs::Cache {
+         let cache = wipe::cache()?.context("the phone has no cache partition")?;
+         let at = Path::new(&cache.mount_point);
+@@ -1035,7 +1035,7 @@ fn install_asked(programs: &[Service], app: &App, pending: Pending) -> Result<In
+             mount::mount_ro(Path::new(&fstab::device(&cache)?), at)?;
+         }
+     }
+-    Installer::asked(pending.package, pending.retry, detach(programs.to_vec()), install_options(app))
++    Installer::asked(pending.package, pending.retry, detach(programs.to_vec(), cfg), install_options(app))
+ }
+ 
+ /// Where a reboot rescue asked for goes: the target, and whether it is
+@@ -1517,11 +1517,75 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
+     set().map_err(|e| format!("{e:#}"))
+ }
+ 
++/// The firmware partition, taken off its mount points and its read-only mark
++/// off while an install writes, to put back when it ends. Android mounts what
++/// it mounts read-only, and the mark stays with the partition after the
++/// mount has gone off it, so a script that writes it over raw is refused.
++struct FirmwareOff {
++    device: PathBuf,
++    mounts: Vec<mount::Kept>,
++    read_only: bool,
++}
++
++/// What [`release_firmware`] has taken off, for [`restore_firmware`] to put
++/// back: the install runs on a thread of its own, and ends where this is read.
++static FIRMWARE_OFF: std::sync::Mutex<Option<FirmwareOff>> = std::sync::Mutex::new(None);
++
++/// Take the firmware partition off where it is mounted, and its read-only
++/// mark off, for a script to write it over as Android's own recovery runs its
++/// scripts with. Nothing hangs on this: a script that does not write it needs
++/// it gone not at all, and one that does finds its writes refused while the
++/// mark is on.
++fn release_firmware(partition: &str) {
++    let go = || -> Result<FirmwareOff> {
++        let entry = fstab::partition(partition)?.with_context(|| format!("the phone's own table names no {partition}"))?;
++        let device: PathBuf = fstab::device(&entry)?.into();
++        let mounts = mount::release(&device).with_context(|| format!("take {partition} off its mount points"))?;
++        let read_only = skyward_block::read_only(&device)?;
++        if read_only {
++            skyward_block::set_read_only(&device, false).with_context(|| format!("take the read-only mark off {partition}"))?;
++        }
++        Ok(FirmwareOff { device, mounts, read_only })
++    };
++    match go() {
++        Ok(off) => *FIRMWARE_OFF.lock().unwrap() = Some(off),
++        Err(e) => {
++            let _ = skyward_sys::kmsg(&format!("install: {partition} stays where it was: {e:#}"));
++        }
++    }
++}
++
++/// Put the firmware partition back where it was, once an install ends, however
++/// it ended: its read-only mark on again first, then its mounts.
++fn restore_firmware() {
++    let Some(off) = FIRMWARE_OFF.lock().unwrap().take() else { return };
++    if off.read_only {
++        if let Err(e) = skyward_block::set_read_only(&off.device, true) {
++            let _ = skyward_sys::kmsg(&format!("install: {} is left writable: {e:#}", off.device.display()));
++        }
++    }
++    if !off.mounts.is_empty() {
++        match mount::restore(&off.device, &off.mounts) {
++            Ok(()) => {
++                let _ = skyward_sys::kmsg(&format!("install: {} is mounted again where it was", off.device.display()));
++            }
++            Err(e) => {
++                let _ = skyward_sys::kmsg(&format!("install: {} is not mounted again where it was: {e:#}", off.device.display()));
++            }
++        }
++    }
++}
++
+ /// What has to happen before an update writes over the installed system's
+ /// partitions: the files the phone's own programs run from stay in memory,
+-/// and the booted slot's partitions come off.
+-fn detach(services: Vec<Service>) -> Detach {
++/// the booted slot's partitions come off, and so does the firmware partition,
++/// whose read-only mark a script writing it over raw runs into.
++fn detach(services: Vec<Service>, cfg: &DeviceConfig) -> Detach {
++    let firmware = cfg.firmware.as_ref().map(|f| f.partition.clone());
+     Box::new(move || {
++        if let Some(firmware) = &firmware {
++            release_firmware(firmware);
++        }
+         let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+         let mounted = skyward_vab::mounted_partitions(slot)?;
+         let busy = services::pin(&services, &mounted)?;
+@@ -2216,12 +2280,12 @@ impl<'a> Pages<'a> {
+             }
+             Work::Sideload { .. } => {
+                 self.app.start_sideload();
+-                self.installer = Some(Installer::start(detach(self.programs.to_vec()), install_options(&self.app))?);
++                self.installer = Some(Installer::start(detach(self.programs.to_vec(), self.cfg), install_options(&self.app))?);
+                 self.sideloading = true;
+             }
+             Work::Rescue => {
+                 self.app.start_rescue();
+-                self.installer = Some(Installer::rescue(detach(self.programs.to_vec()), install_options(&self.app))?);
++                self.installer = Some(Installer::rescue(detach(self.programs.to_vec(), self.cfg), install_options(&self.app))?);
+                 self.sideloading = true;
+             }
+             Work::Update(update) => {
+@@ -2243,7 +2307,7 @@ impl<'a> Pages<'a> {
+                             self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+                             self.pending = Some(wanted);
+                         }
+-                        Needs::Nothing | Needs::Cache => self.installer = Some(install_asked(self.programs, &self.app, wanted)?),
++                        Needs::Nothing | Needs::Cache => self.installer = Some(install_asked(self.programs, &self.app, &self.cfg, wanted)?),
+                     }
+                 }
+             }
+@@ -3222,6 +3286,7 @@ impl Pages<'_> {
+             if finished {
+                 self.installer = None;
+                 self.sideloading = false;
++                restore_firmware();
+                 // A sideload or an update the system asked for is done
+                 // with however it went, and so is rescue, once its page
+                 // is left or the computer asks the phone to leave. A
+@@ -4299,7 +4364,7 @@ impl Pages<'_> {
+                     self.app.asked_locked(user, now);
+                     self.pending = Some(wanted);
+                 }
+-                _ => self.installer = Some(install_asked(self.programs, &self.app, wanted)?),
++                _ => self.installer = Some(install_asked(self.programs, &self.app, &self.cfg, wanted)?),
+             }
+         }
+         Ok(())
+@@ -4502,18 +4567,18 @@ impl Pages<'_> {
+             }
+             Effect::Sideload => {
+                 if self.may_install(now)? {
+-                    self.installer = Some(Installer::start(detach(self.programs.to_vec()), install_options(&self.app))?);
++                    self.installer = Some(Installer::start(detach(self.programs.to_vec(), self.cfg), install_options(&self.app))?);
+                     self.sideloading = true;
+                 }
+             }
+             Effect::InstallFile(place, path) => {
+                 if self.may_install(now)? {
+-                    self.installer = Some(Installer::open(in_place(place, &path), detach(self.programs.to_vec()), install_options(&self.app))?);
++                    self.installer = Some(Installer::open(in_place(place, &path), detach(self.programs.to_vec(), self.cfg), install_options(&self.app))?);
+                 }
+             }
+             Effect::InstallPath(path) => {
+                 if self.may_install(now)? {
+-                    self.installer = Some(Installer::open(PathBuf::from(path), detach(self.programs.to_vec()), install_options(&self.app))?);
++                    self.installer = Some(Installer::open(PathBuf::from(path), detach(self.programs.to_vec(), self.cfg), install_options(&self.app))?);
+                 }
+             }
+             Effect::Flash { partition, place, pick } => {
+@@ -5580,7 +5645,7 @@ impl Pages<'_> {
+             device: self.cfg.device.codename.clone(),
+             android: self.info.android.clone(),
+             skipped: self.cfg.backup.data_skipped.clone(),
+-            detach: detach(self.programs.to_vec()),
++            detach: detach(self.programs.to_vec(), self.cfg),
+         };
+         self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
+         self.app.backup_started(true, place, true);
