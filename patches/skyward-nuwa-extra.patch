@@ -1,3 +1,47 @@
+diff --git a/crates/skyward-net/src/dns.rs b/crates/skyward-net/src/dns.rs
+index 8db3516..c80a044 100644
+--- a/crates/skyward-net/src/dns.rs
++++ b/crates/skyward-net/src/dns.rs
+@@ -13,6 +13,17 @@ const PORT: u16 = 53;
+ /// How long a server gets to answer.
+ const WAIT: Duration = Duration::from_secs(3);
+ 
++/// The servers asked after those the network gave, where it gave none or none
++/// of them answers: a router that hands out an address the recovery cannot
++/// reach, or one whose port 53 is filtered, would otherwise leave the recovery
++/// unable to look anything up, and an update or a package could then not be
++/// fetched at all. One in China and two reachable from most networks.
++const FALLBACK: [Ipv4Addr; 3] = [
++    Ipv4Addr::new(223, 5, 5, 5),
++    Ipv4Addr::new(119, 29, 29, 29),
++    Ipv4Addr::new(1, 1, 1, 1),
++];
++
+ /// A question for the IPv4 addresses of `host`, numbered `id`.
+ pub fn question(id: u16, host: &str) -> Result<Vec<u8>> {
+     let name = Name::from_ascii(host).with_context(|| format!("{host} is not a name DNS knows"))?;
+@@ -72,12 +83,19 @@ fn id() -> u16 {
+     (now.subsec_nanos() ^ std::process::id()) as u16
+ }
+ 
+-/// The IPv4 addresses of `host`, asked of `servers` in turn.
++/// The IPv4 addresses of `host`, asked of `servers` in turn, and of
++/// [`FALLBACK`] after them where none of `servers` gives them.
+ pub fn lookup(host: &str, servers: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>> {
+     if let Ok(address) = host.parse::<Ipv4Addr>() {
+         return Ok(vec![address]);
+     }
+-    let servers: Vec<SocketAddrV4> = servers.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
++    let mut asked: Vec<Ipv4Addr> = servers.to_vec();
++    for server in FALLBACK {
++        if !asked.contains(&server) {
++            asked.push(server);
++        }
++    }
++    let servers: Vec<SocketAddrV4> = asked.iter().map(|server| SocketAddrV4::new(*server, PORT)).collect();
+     ask_in_turn(host, &servers)
+ }
+ 
 diff --git a/crates/skyward-net/src/github.rs b/crates/skyward-net/src/github.rs
 index ff45a89..bfb6038 100644
 --- a/crates/skyward-net/src/github.rs
@@ -183,3 +227,15 @@ index de19627..a374794 100644
          };
          self.backuper = Some(backup::Worker::start(backup::Task::Restore(task))?);
          self.app.backup_started(true, place, true);
+diff --git a/crates/skyward/src/wlan.rs b/crates/skyward/src/wlan.rs
+index f7d2aed..fc1e797 100644
+--- a/crates/skyward/src/wlan.rs
++++ b/crates/skyward/src/wlan.rs
+@@ -559,6 +559,7 @@ impl Station {
+             "{} has {} ({}) through {:?} for {} s, kept again after {} s",
+             self.cfg.interface, lease.address, lease.mask, lease.router, lease.seconds, lease.renew
+         ));
++        let _ = skyward_sys::kmsg(&format!("the network gave the DNS servers {:?}", lease.dns));
+         *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
+         let mut link = Link::new(&lease, r.mac);
+         // An address kept keeps how far its network was found to reach; a
