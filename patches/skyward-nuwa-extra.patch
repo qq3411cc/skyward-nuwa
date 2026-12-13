@@ -1,21 +1,21 @@
 diff --git a/crates/skyward-net/src/github.rs b/crates/skyward-net/src/github.rs
-index 3f92ee2..f39efa0 100644
+index ff45a89..bfb6038 100644
 --- a/crates/skyward-net/src/github.rs
 +++ b/crates/skyward-net/src/github.rs
-@@ -9,7 +9,7 @@ use serde::Deserialize;
- /// in its numbering and carries builds this phone does not run, and the page
- /// offered it as the newest. Our zips are named `skyward-v<tag>-pudding-…`, so
- /// the codename match below finds them.
--pub const LATEST: &str = "https://api.github.com/repos/mariusarva/skyward-pudding/releases/latest";
+@@ -5,7 +5,7 @@ use anyhow::{bail, ensure, Context, Result};
+ use serde::Deserialize;
+ 
+ /// Where GitHub answers which release of Skyward is the newest.
+-pub const LATEST: &str = "https://api.github.com/repos/kirklin/skyward/releases/latest";
 +pub const LATEST: &str = "https://api.github.com/repos/qq3411cc/skyward-nuwa/releases/latest";
  
  /// The version of GitHub's API the answer is read as.
  const API_VERSION: &str = "2022-11-28";
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index f587586..3a0c5ec 100644
+index de19627..a374794 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
-@@ -1026,7 +1026,7 @@ struct Pending {
+@@ -859,7 +859,7 @@ struct Pending {
  }
  
  /// Start installing the package the system asked for.
@@ -24,7 +24,7 @@ index f587586..3a0c5ec 100644
      if pending.needs == Needs::Cache {
          let cache = wipe::cache()?.context("the phone has no cache partition")?;
          let at = Path::new(&cache.mount_point);
-@@ -1035,7 +1035,7 @@ fn install_asked(programs: &[Service], app: &App, pending: Pending) -> Result<In
+@@ -868,7 +868,7 @@ fn install_asked(programs: &[Service], app: &App, pending: Pending) -> Result<In
              mount::mount_ro(Path::new(&fstab::device(&cache)?), at)?;
          }
      }
@@ -33,7 +33,7 @@ index f587586..3a0c5ec 100644
  }
  
  /// Where a reboot rescue asked for goes: the target, and whether it is
-@@ -1517,11 +1517,75 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
+@@ -1159,11 +1159,75 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
      set().map_err(|e| format!("{e:#}"))
  }
  
@@ -111,7 +111,7 @@ index f587586..3a0c5ec 100644
          let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
          let mounted = skyward_vab::mounted_partitions(slot)?;
          let busy = services::pin(&services, &mounted)?;
-@@ -2216,12 +2280,12 @@ impl<'a> Pages<'a> {
+@@ -1677,12 +1741,12 @@ impl<'a> Pages<'a> {
              }
              Work::Sideload { .. } => {
                  self.app.start_sideload();
@@ -126,7 +126,7 @@ index f587586..3a0c5ec 100644
                  self.sideloading = true;
              }
              Work::Update(update) => {
-@@ -2243,7 +2307,7 @@ impl<'a> Pages<'a> {
+@@ -1703,7 +1767,7 @@ impl<'a> Pages<'a> {
                              self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
                              self.pending = Some(wanted);
                          }
@@ -135,7 +135,7 @@ index f587586..3a0c5ec 100644
                      }
                  }
              }
-@@ -3222,6 +3286,7 @@ impl Pages<'_> {
+@@ -2169,6 +2233,7 @@ impl Pages<'_> {
              if finished {
                  self.installer = None;
                  self.sideloading = false;
@@ -143,7 +143,7 @@ index f587586..3a0c5ec 100644
                  // A sideload or an update the system asked for is done
                  // with however it went, and so is rescue, once its page
                  // is left or the computer asks the phone to leave. A
-@@ -4299,7 +4364,7 @@ impl Pages<'_> {
+@@ -2719,7 +2784,7 @@ impl Pages<'_> {
                      self.app.asked_locked(user, now);
                      self.pending = Some(wanted);
                  }
@@ -152,7 +152,7 @@ index f587586..3a0c5ec 100644
              }
          }
          Ok(())
-@@ -4502,18 +4567,18 @@ impl Pages<'_> {
+@@ -2874,18 +2939,18 @@ impl Pages<'_> {
              }
              Effect::Sideload => {
                  if self.may_install(now)? {
@@ -174,7 +174,7 @@ index f587586..3a0c5ec 100644
                  }
              }
              Effect::Flash { partition, place, pick } => {
-@@ -5580,7 +5645,7 @@ impl Pages<'_> {
+@@ -3397,7 +3462,7 @@ impl Pages<'_> {
              device: self.cfg.device.codename.clone(),
              android: self.info.android.clone(),
              skipped: self.cfg.backup.data_skipped.clone(),

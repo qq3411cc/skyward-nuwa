@@ -1,13 +1,14 @@
 name: build
 
 # 推 main / tag / 手动触发，整份镜像在 GitHub 的机器上编出来：
-#   1. 取 upstream.json 里 base 指的上游源码（kirklin/skyward 的 tag，核对源码包哈希）
-#   2. 打 upstream.json 里 patches 指的补丁（mariusarva/skyward-pudding，按提交+哈希钉死）
-#   3. 再打本仓库的 patches/skyward-nuwa-extra.patch
+#   1. 取 upstream.json 里 base 指的源码树（mariusarva/skyward-17series-src，
+#      Skyward v0.6.1 + 17 系列解密支持，按 commit 钉死）
+#   2. 打本仓库的 patches/skyward-nuwa-extra.patch
+#   3. 用本仓库 devices/nuwa.toml 覆盖设备配置
 #   4. 交叉编译 skyward 与 system-init
 #   5. 用 skyward-pack 取原厂 recovery 打包成整份镜像（带自己的 AVB 头尾）
-#   6. 出 img 与 zip，挂到 Release，并把 docs/update.json 写成这一版
-#      （恢复里的「版本更新」读的就是这个文件）
+#   6. 出 zip（更新器要的「只含一个 .img 的 zip」），Release 只挂这个 zip
+#   7. 把 docs/update.json 写成这一版（恢复里的「版本更新」读的就是这个文件）
 
 on:
   push:
@@ -16,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: '写进二进制的发布号，例如 0.2.49'
+        description: '写进二进制的发布号，例如 0.6.1'
         required: true
-        default: '0.5.18'
+        default: '0.6.1'
 
 permissions:
   contents: write
@@ -33,9 +34,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lz4 cpio patch zip
 
       - name: Rust 与 aarch64 目标
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
+        # 上游源码树钉了 rust-toolchain.toml（1.100.0 + clippy），按它装，
+        # 否则 cargo 会自己再拉一份没装 target 的工具链
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android
+          rustup default 1.100.0
+          rustc --version
 
       - name: Android NDK
         run: |
@@ -50,41 +54,27 @@ jobs:
           set -euxo pipefail
           read_pin() { python3 -c "import json,sys;d=json.load(open('upstream.json'));print(eval(sys.argv[1]))" "$1"; }
           BASE_REPO=$(read_pin "d['base']['repository']")
-          BASE_TAG=$(read_pin "d['base']['tag']")
+          BASE_COMMIT=$(read_pin "d['base']['commit']")
           BASE_SHA=$(read_pin "d['base'].get('tarball_sha256','')")
-          P_REPO=$(read_pin "d['patches']['repository']")
-          P_COMMIT=$(read_pin "d['patches']['commit']")
-          P_PATH=$(read_pin "d['patches']['path']")
-          P_URL=$(read_pin "d['patches'].get('url','')")
-          P_SHA=$(read_pin "d['patches']['sha256']")
-          echo "上游：$BASE_REPO $BASE_TAG   补丁：$P_REPO $P_COMMIT $P_PATH"
-
-          curl -fL --retry 3 -o upstream.tar.gz "https://codeload.github.com/$BASE_REPO/tar.gz/refs/tags/$BASE_TAG"
+          echo "上游：$BASE_REPO @ $BASE_COMMIT"
+          URL="https://codeload.github.com/$BASE_REPO/tar.gz/$BASE_COMMIT"
+          if ! curl -fL --retry 2 --connect-timeout 20 -o upstream.tar.gz "$URL"; then
+            echo "直连失败，改走 gh-proxy"
+            rm -f upstream.tar.gz
+            curl -fL --retry 3 --connect-timeout 20 -o upstream.tar.gz "https://gh-proxy.com/$URL"
+          fi
           if [ -n "$BASE_SHA" ]; then echo "$BASE_SHA  upstream.tar.gz" | sha256sum -c -; fi
           mkdir -p src
           tar xzf upstream.tar.gz -C src --strip-components=1
-
-          if [ -n "$P_URL" ]; then
-            curl -fL --retry 3 -o pudding.patch "$P_URL"
-          else
-            curl -fL --retry 3 -o pudding.patch "https://raw.githubusercontent.com/$P_REPO/$P_COMMIT/$P_PATH"
-          fi
-          echo "$P_SHA  pudding.patch" | sha256sum -c -
-
           cd src
-          # pudding v0.5.13 起是 git format 补丁（含 GIT binary patch：词库 .txt、
-          # dict_pinyin.dat、壁纸图），GNU patch 处理不了二进制段会直接返回非 0，
-          # 所以用 git apply；它能把二进制一并还原。
           git init -q
           git config user.email "ci@local"
           git config user.name "ci"
-          for P in ../pudding.patch ../patches/skyward-nuwa-extra.patch; do
-            echo "== 打 $(basename "$P")"
-            git apply --whitespace=nowarn -p1 "$P"
-          done
-          # 设备配置用本仓库的：pudding 的 nuwa.toml 是它自己那台机的写法
+          echo "== 打 patches/skyward-nuwa-extra.patch"
+          git apply --whitespace=nowarn -p1 ../patches/skyward-nuwa-extra.patch
+          # 设备配置用本仓库的：上游那份是旧写法（OS3 时代，没有解密服务链和 firmware 分区）
           cp ../devices/nuwa.toml devices/nuwa.toml
-          # 词库兜底：git apply 正常会还原，缺了就从 assets/pinyin 补
+          # 词库兜底：上游源码一般自带，缺了就从 assets/pinyin 补
           if [ ! -f third_party/aosp-pinyin/jni/data/rawdict_utf16_65105_freq.txt ]; then
             mkdir -p third_party/aosp-pinyin/jni/data
             cp ../assets/pinyin/rawdict_utf16_65105_freq.txt ../assets/pinyin/valid_utf16.txt \
@@ -116,7 +106,7 @@ jobs:
           if [ -z "$RELEASE" ]; then
             case "$GITHUB_REF" in
               refs/tags/*) RELEASE="${GITHUB_REF#refs/tags/}" ;;
-              *) RELEASE="0.5.18" ;;
+              *) RELEASE="0.6.1" ;;
             esac
           fi
           RELEASE="${RELEASE#v}"
@@ -126,7 +116,7 @@ jobs:
           export CXX_aarch64_linux_android=/tmp/cxx-aarch64.sh
           export AR_aarch64_linux_android=ar
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/tmp/cc-aarch64.sh
-          export SKYWARD_RELEASE="$RELEASE"
+          # 版本号取自上游 Cargo.toml（v0.6.1），RELEASE 只决定文件名与 tag
           cd src
           cargo build --release -p skyward --target aarch64-linux-android
           RUSTFLAGS="-C target-feature=+crt-static" \
@@ -152,10 +142,10 @@ jobs:
             --mono-license resources/fonts/KirkMono-OFL.txt \
             --out "../$NAME"
           cd ..
-          # 更新器要的是「只含一个 .img 的 zip」
+          # 更新器要的是「只含一个 .img 的 zip」；Release 只挂这个 zip，img 留在 workflow artifact 里
           ZIP="${NAME%.img}.zip"
           zip -9 -j "$ZIP" "$NAME" > /dev/null
-          sha256sum "$NAME" "$ZIP" | tee SHA256SUMS
+          sha256sum "$ZIP" | tee SHA256SUMS
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
 
@@ -163,7 +153,6 @@ jobs:
         with:
           name: image
           path: |
-            skyward-*.img
             skyward-*.zip
             SHA256SUMS
 
@@ -181,11 +170,11 @@ jobs:
           echo "发布到 $TAG"
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --target "$GITHUB_SHA" --title "Skyward for Xiaomi 13 Pro (nuwa) $TAG" \
-              --notes "由 GitHub Actions 在 \`$GITHUB_SHA\` 上构建（上游 kirklin/skyward + mariusarva/skyward-pudding 补丁 + 本仓库补丁）。解密 data 的厂商服务见 devices/nuwa.toml 与 docs/开发记录.md。"
-          # 只留一份：先删掉旧的 .img / .zip
+              --notes "由 GitHub Actions 在 \`$GITHUB_SHA\` 上构建（上游 mariusarva/skyward-17series-src v0.6.1 源码树 + 本仓库补丁）。只发 zip；解密 data 的厂商服务见 devices/nuwa.toml 与 docs/开发记录.md。"
+          # 只留一份 zip：先删掉旧的 .img / .zip
           gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -E '\.(img|zip)$' | \
             while read -r old; do gh release delete-asset "$TAG" "$old" -y || true; done
-          gh release upload "$TAG" skyward-*.img skyward-*.zip SHA256SUMS --clobber
+          gh release upload "$TAG" skyward-*.zip SHA256SUMS --clobber
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
       # 恢复里的「版本更新」读 docs/update.json：写成这一版，推回去

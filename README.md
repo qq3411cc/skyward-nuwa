@@ -2,9 +2,7 @@
 
 小米 13 Pro（`nuwa`，本机系统 OS4.0.5.0.XPCCNXM，Android 17）可用的 Skyward recovery：**data 解密能用了**。
 
-基于 [kirklin/skyward](https://github.com/kirklin/skyward) **v0.5.0**（GPL-3.0）+ [mariusarva/skyward-pudding](https://github.com/mariusarva/skyward-pudding) **v0.5.13 全量补丁**编译。本仓库自己的补丁 `patches/skyward-nuwa-extra.patch` 只剩一段：把 `github.rs` 的 `LATEST` 从 pudding 的仓库改成**本仓库**的 `releases/latest`。nuwa 的设备配置（`devices/nuwa.toml`，含 6 条解密服务、每个 service 标 `optional = true`）由本仓库整体提供，不用补丁改。
-
-> v0.5.14 起 pudding 改成 `git diff` 增量且基线不同（跟在 kirklin main 的 v0.5.1 上），套不到 v0.5.0 全量树上，所以停在 v0.5.13。
+基于 [mariusarva/skyward-17series-src](https://github.com/mariusarva/skyward-17series-src) 的 **v0.6.1 完整源码树**（commit `687f8dec`，含 17 系列解密支持与 nuwa 等 22 个机型配置）编译。本仓库补丁 `patches/skyward-nuwa-extra.patch` 两段：把 `github.rs` 的 `LATEST` 改成**本仓库**的 `releases/latest`；安装脚本写 modem 分区前把 firmware 分区卸载并清掉分区级 RO 标志、装完恢复。nuwa 的设备配置（`devices/nuwa.toml`，含解密服务链、`[firmware] modem`、`[partitions] mounted`）由本仓库整体提供，CI 构建时覆盖上游那份旧写法。
 
 ## 这一版做了什么
 
@@ -70,12 +68,13 @@ sha256sum -c SHA256SUMS
 ## 从源码重建
 
 ```sh
-# 1) 取上游
-curl -L -o skyward.tar.gz https://codeload.github.com/kirklin/skyward/tar.gz/refs/tags/v0.5.0
-tar xzf skyward.tar.gz && cd skyward-0.5.0
+# 1) 取上游源码树（按 commit 钉死，见 upstream.json）
+curl -L -o skyward.tar.gz https://codeload.github.com/mariusarva/skyward-17series-src/tar.gz/687f8dec6cb131bae981314b443e0f3995f88644
+tar xzf skyward.tar.gz && cd skyward-17series-src-687f8dec6cb131bae981314b443e0f3995f88644
 
-# 2) 打本仓库的补丁（含 devices/nuwa.toml 的解密服务配置）
-patch -p1 < ../patches/skyward-nuwa-extra.patch
+# 2) 打本仓库的补丁，并换成本仓库的设备配置
+git init -q && git apply -p1 ../patches/skyward-nuwa-extra.patch
+cp ../devices/nuwa.toml devices/nuwa.toml
 
 # 3) 交叉编译（NDK r29 + cargo-ndk）
 rustup target add aarch64-linux-android
@@ -113,7 +112,7 @@ python3 tools/payload_get.py "<ota.zip 直链>" recovery recovery_stock.img \
 
 ```json
 {
-  "base": { "repository": "kirklin/skyward", "tag": "v0.5.0", "tarball_sha256": "" }
+  "base": { "repository": "mariusarva/skyward-17series-src", "commit": "687f8dec…", "tarball_sha256": "" }
 }
 ```
 
@@ -137,7 +136,7 @@ scripts/sync-upstream.sh v0.5.0   # 指定 tag 试打，报冲突位置
 
 ## 版本号与「版本更新」
 
-发布号（写进二进制的 `SKYWARD_RELEASE`）**对齐上游 kirklin/skyward 的 tag**，当前 `0.5.0`——代码就是 `v0.5.0` + 本仓库补丁。
+发布号（写进二进制的 `SKYWARD_RELEASE`）当前 `0.6.1`——代码就是 `skyward-17series-src` 的 v0.6.1 源码树 + 本仓库补丁。Release **只挂 zip**（更新器要的只含一个 img 的包），img 留在 workflow artifact 里。
 
 恢复里点「版本更新」问的是 **`https://api.github.com/repos/qq3411cc/skyward-nuwa/releases/latest`**：
 

@@ -1,15 +1,12 @@
 {
   "base": {
-    "repository": "kirklin/skyward",
-    "tag": "v0.5.0",
+    "repository": "mariusarva/skyward-17series-src",
+    "tag": "",
+    "commit": "687f8dec6cb131bae981314b443e0f3995f88644",
     "tarball_sha256": ""
   },
-  "note": "base 是拿来编的上游源码（kirklin/skyward 的 tag）；patches 是 mariusarva/skyward-pudding 的全量补丁（v0.5.16 起重新变成全量；v0.5.14/15 那两个增量已弃用）。本仓库补丁只剩 1 段：把 github.rs 的 LATEST 改成指向本仓库。DNS 兜底自 v0.5.16 起上游自带（FALLBACK = 223.5.5.5 / 119.29.29.29 / 1.1.1.1），不再需要本仓库补。词库在补丁里是二进制段，git apply 会还原，缺了才由 assets/pinyin 补。tarball_sha256 留空：codeload 现场打包不是逐字节稳定的。",
+  "note": "base 是 mariusarva/skyward-17series-src 的完整源码树（Skyward v0.6.1 + 17 系列解密支持，含 nuwa 等 22 个机型配置），按 commit 钉死，不再套 pudding 补丁。本仓库补丁只剩 1 段：github.rs 的 LATEST 指向本仓库 + 安装脚本写 modem 分区前把 firmware 分区卸载并清 RO 标志。设备配置用本仓库 devices/nuwa.toml（CI 覆盖），词库缺了由 assets/pinyin 补。",
   "patches": {
-    "repository": "mariusarva/skyward-pudding",
-    "commit": "2759d8ed075a6ef0294f78c7e9b519dad4c40069",
-    "path": "patches/skyward-pudding-v0.5.18.patch",
-    "url": "https://ghfast.top/https://raw.githubusercontent.com/mariusarva/skyward-pudding/main/patches/skyward-pudding-v0.5.18.patch",
-    "sha256": "cd6ac6dfacb61f8f3e2ca3248e90c6ff45daf5b62931b386f25bddc79c5d5051"
+    "extra": "patches/skyward-nuwa-extra.patch"
   }
 }
