@@ -1,5 +1,5 @@
 diff --git a/crates/skyward-net/src/dns.rs b/crates/skyward-net/src/dns.rs
-index 8db3516..c80a044 100644
+index 8db3516..0ab5663 100644
 --- a/crates/skyward-net/src/dns.rs
 +++ b/crates/skyward-net/src/dns.rs
 @@ -13,6 +13,17 @@ const PORT: u16 = 53;
@@ -20,7 +20,19 @@ index 8db3516..c80a044 100644
  /// A question for the IPv4 addresses of `host`, numbered `id`.
  pub fn question(id: u16, host: &str) -> Result<Vec<u8>> {
      let name = Name::from_ascii(host).with_context(|| format!("{host} is not a name DNS knows"))?;
-@@ -72,12 +83,19 @@ fn id() -> u16 {
+@@ -49,7 +60,10 @@ pub fn answer(packet: &[u8], id: u16, host: &str) -> Result<Option<Answer>> {
+     }
+     match m.metadata.response_code {
+         ResponseCode::NoError => {}
+-        ResponseCode::NXDomain => bail!("{host} does not exist"),
++        // A server that says the name does not exist may be one that turns
++        // the asker away, as a network that poisons the names it does not
++        // want answered does: the next server is asked instead, and the name
++        // is only taken not to exist where none of them has it.
+         other => return Ok(Some(Answer::Unanswered(other))),
+     }
+     let addresses: Vec<Ipv4Addr> = m
+@@ -72,12 +86,19 @@ fn id() -> u16 {
      (now.subsec_nanos() ^ std::process::id()) as u16
  }
  
@@ -42,6 +54,37 @@ index 8db3516..c80a044 100644
      ask_in_turn(host, &servers)
  }
  
+@@ -323,19 +344,20 @@ mod tests {
+         refusing.join().unwrap();
+     }
+ 
+-    /// A name that does not exist does not exist at the next server
+-    /// either, which is asked nothing.
++    /// A server that says the name does not exist may be one that turns the
++    /// asker away, so the next one is asked; where none of them has it, the
++    /// last one's code is given.
+     #[test]
+-    fn a_name_the_first_server_says_does_not_exist_is_asked_of_no_other() {
++    fn a_name_a_server_says_does_not_exist_is_asked_of_the_next_one() {
+         let (denying, first) = serving(|asked| coded(asked, ResponseCode::NXDomain));
+-        let unasked = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+-        unasked.set_nonblocking(true).unwrap();
+-        let second = SocketAddrV4::new(Ipv4Addr::LOCALHOST, unasked.local_addr().unwrap().port());
+-        let why = ask_in_turn("nothing.example", &[first, second]).unwrap_err().to_string();
+-        assert_eq!(why, "nothing.example does not exist");
++        let (knowing, second) = serving(|asked| served(asked, &ADDRESSES, false));
++        assert_eq!(ask_in_turn("update.example.com", &[first, second]).unwrap(), ADDRESSES);
+         denying.join().unwrap();
+-        let mut buf = [0u8; 1500];
+-        assert_eq!(unasked.recv_from(&mut buf).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
++        knowing.join().unwrap();
++        let (denying_again, third) = serving(|asked| coded(asked, ResponseCode::NXDomain));
++        let why = ask_in_turn("nothing.example", &[first, third]).unwrap_err().to_string();
++        assert_eq!(why, format!("the DNS server at 127.0.0.1 answered {} for nothing.example", ResponseCode::NXDomain));
++        denying_again.join().unwrap();
+     }
+ 
+     #[test]
 diff --git a/crates/skyward-net/src/github.rs b/crates/skyward-net/src/github.rs
 index ff45a89..bfb6038 100644
 --- a/crates/skyward-net/src/github.rs
