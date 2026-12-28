@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: '写进二进制的发布号，例如 0.6.2'
+        description: '写进二进制的发布号，例如 0.6.3'
         required: true
-        default: '0.6.2'
+        default: '0.6.3'
 
 permissions:
   contents: write
@@ -109,7 +109,7 @@ jobs:
           if [ -z "$RELEASE" ]; then
             case "$GITHUB_REF" in
               refs/tags/*) RELEASE="${GITHUB_REF#refs/tags/}" ;;
-              *) RELEASE="0.6.2" ;;
+              *) RELEASE="0.6.3" ;;
             esac
           fi
           RELEASE="${RELEASE#v}"
@@ -119,8 +119,11 @@ jobs:
           export CXX_aarch64_linux_android=/tmp/cxx-aarch64.sh
           export AR_aarch64_linux_android=ar
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/tmp/cc-aarch64.sh
-          # 版本号取自上游 Cargo.toml（v0.6.1），RELEASE 只决定文件名与 tag
+          # 版本号写进二进制：上游 Cargo.toml 钉的是 0.6.1，按发布号改写，
+          # 否则包名是 v$RELEASE 而恢复里自称 0.6.1。
           cd src
+          sed -i "s/^version = \"0\.6\.[0-9]*\"/version = \"$RELEASE\"/" Cargo.toml
+          echo "== Cargo.toml 版本："; grep -n '^version = ' Cargo.toml | head -3
           cargo build --release -p skyward --target aarch64-linux-android
           RUSTFLAGS="-C target-feature=+crt-static" \
             cargo build --release -p skyward-system-init --target aarch64-linux-android \
