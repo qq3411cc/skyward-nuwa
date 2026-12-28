@@ -1,12 +1,12 @@
 {
-  "tag_name": "v0.6.2",
+  "tag_name": "v0.6.3",
   "assets": [
     {
-      "name": "skyward-v0.6.2-nuwa-OS4.0.5.0.XPCCNXM.zip",
-      "size": 44413887,
-      "digest": "sha256:9d0716061c77c1036e53964107acad26d9ece7ef13798dab49b834fc9d7c8039",
-      "url": "https://gh-proxy.com/https://github.com/qq3411cc/skyward-nuwa/releases/download/v0.6.2/skyward-v0.6.2-nuwa-OS4.0.5.0.XPCCNXM.zip",
-      "browser_download_url": "https://github.com/qq3411cc/skyward-nuwa/releases/download/v0.6.2/skyward-v0.6.2-nuwa-OS4.0.5.0.XPCCNXM.zip"
+      "name": "skyward-v0.6.3-nuwa-OS4.0.5.0.XPCCNXM.zip",
+      "size": 44412998,
+      "digest": "sha256:f5fef4e5300fa1fbe1671d5fbbd4bd8e6bd47d93620936ad0e091e857bf0cfa4",
+      "url": "https://gh-proxy.com/https://github.com/qq3411cc/skyward-nuwa/releases/download/v0.6.3/skyward-v0.6.3-nuwa-OS4.0.5.0.XPCCNXM.zip",
+      "browser_download_url": "https://github.com/qq3411cc/skyward-nuwa/releases/download/v0.6.3/skyward-v0.6.3-nuwa-OS4.0.5.0.XPCCNXM.zip"
     }
   ]
 }
