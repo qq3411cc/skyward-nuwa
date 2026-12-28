@@ -4,6 +4,7 @@ name: build
 #   1. 取 upstream.json 里 base 指的源码树（mariusarva/skyward-17series-src，
 #      Skyward v0.6.1 + 17 系列解密支持，按 commit 钉死）
 #   2. 打本仓库的 patches/skyward-nuwa-extra.patch
+#      补丁链第三段 patches/skyward-record-touch-brand.patch：录屏触控白点开关 + 安装页页脚品牌（自 popsicle V6.2 移植）
 #   3. 用本仓库 devices/nuwa.toml 覆盖设备配置
 #   4. 交叉编译 skyward 与 system-init
 #   5. 用 skyward-pack 取原厂 recovery 打包成整份镜像（带自己的 AVB 头尾）
@@ -17,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: '写进二进制的发布号，例如 0.6.1'
+        description: '写进二进制的发布号，例如 0.6.2'
         required: true
-        default: '0.6.1'
+        default: '0.6.2'
 
 permissions:
   contents: write
@@ -72,6 +73,8 @@ jobs:
           git config user.name "ci"
           echo "== 打 patches/skyward-nuwa-extra.patch"
           git apply --whitespace=nowarn -p1 ../patches/skyward-nuwa-extra.patch
+          echo "== 打 patches/skyward-record-touch-brand.patch"
+          git apply --whitespace=nowarn -p1 ../patches/skyward-record-touch-brand.patch
           # 设备配置用本仓库的：上游那份是旧写法（OS3 时代，没有解密服务链和 firmware 分区）
           cp ../devices/nuwa.toml devices/nuwa.toml
           # 词库兜底：上游源码一般自带，缺了就从 assets/pinyin 补
@@ -106,7 +109,7 @@ jobs:
           if [ -z "$RELEASE" ]; then
             case "$GITHUB_REF" in
               refs/tags/*) RELEASE="${GITHUB_REF#refs/tags/}" ;;
-              *) RELEASE="0.6.1" ;;
+              *) RELEASE="0.6.2" ;;
             esac
           fi
           RELEASE="${RELEASE#v}"

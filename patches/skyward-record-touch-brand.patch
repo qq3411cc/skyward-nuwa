@@ -1,0 +1,129 @@
+diff --git a/crates/skyward-ui/src/settings.rs b/crates/skyward-ui/src/settings.rs
+index a8231e4..6b722c0 100644
+--- a/crates/skyward-ui/src/settings.rs
++++ b/crates/skyward-ui/src/settings.rs
+@@ -56,6 +56,8 @@ pub struct Settings {
+     pub vibration: f32,
+     /// A computer connected over USB is offered internal storage.
+     pub file_transfer: bool,
++    /// 录屏时在手指点到的地方显示白点，松手后淡出。
++    pub record_touch: bool,
+     /// A computer connected over USB gets a root shell over adb.
+     pub adb: bool,
+     /// The WLAN's switch is on, and the WLAN comes on again with the
+@@ -142,6 +144,7 @@ impl Settings {
+             vibrate: state.vibrate,
+             vibration: state.vibration,
+             file_transfer: state.file_transfer,
++            record_touch: state.record_touch,
+             adb: state.adb,
+             wlan: state.wlan_on,
+             install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
+@@ -206,6 +209,7 @@ impl Settings {
+             state.vibration = self.vibration;
+         }
+         state.file_transfer = self.file_transfer;
++        state.record_touch = self.record_touch;
+         state.adb = self.adb;
+         state.wlan_on = self.wlan;
+         state.check_signature = self.install.check_signature;
+diff --git a/crates/skyward-ui/src/app/state.rs b/crates/skyward-ui/src/app/state.rs
+index 5b974ec..460c6f4 100644
+--- a/crates/skyward-ui/src/app/state.rs
++++ b/crates/skyward-ui/src/app/state.rs
+@@ -52,6 +52,8 @@ pub struct State {
+     pub vibration: f32,
+     /// A computer connected over USB is offered internal storage.
+     pub file_transfer: bool,
++    /// 录屏时在手指点到的地方显示白点，松手后淡出。
++    pub record_touch: bool,
+     /// A computer connected over USB gets a root shell over adb.
+     pub adb: bool,
+     pub reboot: usize,
+@@ -282,6 +284,7 @@ impl Default for State {
+             vibrate: true,
+             vibration: SLIDER_START,
+             file_transfer: true,
++            record_touch: false,
+             adb: true,
+             reboot: 0,
+             wipe: [false; WIPES.len()],
+diff --git a/crates/skyward-ui/src/app/prefs.rs b/crates/skyward-ui/src/app/prefs.rs
+index 4dff252..ab0bc02 100644
+--- a/crates/skyward-ui/src/app/prefs.rs
++++ b/crates/skyward-ui/src/app/prefs.rs
+@@ -30,6 +30,21 @@ pub enum Switch {
+     /// Write Skyward back into the recovery partitions an install writes
+     /// over.
+     KeepRecovery,
++    /// 录屏时显示触控白点（2026-12-28 从 V6.2 移植）。
++    ///
++    /// TODO(白点渲染)：这棵树没有录屏管线，缺三样钩子，所以开关先只落状态与服务：
++    ///   1) 合成帧：V6.2 画在「送编码器前的那一帧」上，本树既无合成帧也无编码器
++    ///      （grep screenrecord/encoder/mp4 只命中文件类型表与安装器 zstd）；
++    ///   2) 触点时刻：触摸事件本身有（crates/skyward/src/input.rs 的
++    ///      ABS_MT_POSITION_X/Y → Touch::Down/Move/Up），但没有任何地方把它
++    ///      连同 down/up 时刻存下来给绘制用；
++    ///   3) 重绘排期：没有「淡出期间排下一帧」的循环，260 ms 的 alpha 渐变画不出来。
++    /// 补齐时在合成帧上做：
++    ///   // if self.state.record_touch && let Some(dot) = self.touch_dot {
++    ///   //     let k = if dot.down { 0.0 } else { (now - dot.at) as f32 / 260.0 };
++    ///   //     if k < 1.0 { out.fill_circle(dot.x, dot.y, r, WHITE.with_alpha((0.92*(1.0-k)*255.0) as u8)); }
++    ///   // }
++    RecordTouch,
+     Wlan,
+     /// Show the password typed rather than a dot for each character.
+     ShowPassword,
+diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
+index 71da674..a2f2d9d 100644
+--- a/crates/skyward-ui/src/app/act.rs
++++ b/crates/skyward-ui/src/app/act.rs
+@@ -79,6 +79,7 @@ impl App {
+                     Switch::Verify => &mut self.state.verify,
+                     Switch::Signature => &mut self.state.check_signature,
+                     Switch::KeepRecovery => &mut self.state.keep_recovery,
++                    Switch::RecordTouch => &mut self.state.record_touch,
+                     Switch::ShowPassword => &mut self.state.show_password,
+                     Switch::KeepBackups => &mut self.state.keep_backups,
+                     Switch::KeepSystems => &mut self.state.keep_systems,
+diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
+index 620f82b..f920e86 100644
+--- a/crates/skyward-ui/src/pages.rs
++++ b/crates/skyward-ui/src/pages.rs
+@@ -397,6 +397,24 @@ pub fn settings(cx: &Ctx) -> Frame {
+     let adb = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::settings::ADB)).icon(GREEN, Icon::Terminal).trail(Trail::Switch(s.adb))]);
+     out.extend(hits(&adb.rows, &[Action::Toggle(Switch::Adb)]));
+     y = widgets::footnote(&mut c, t, f, adb.bottom, l.pick(texts::settings::ADB_NOTE));
++    // 录屏（2026-12-28 从 V6.2 移植）：这棵树没有录屏页，开关落在设置页。
++    y = widgets::section(&mut c, t, f, y, l.among("录屏", "錄影", "Recording"));
++    let record = widgets::list(&mut c, t, f, y, &[
++        Row::new(l.among("显示触控白点", "顯示觸控白點", "Touch dot"))
++            .icon(BLUE, Icon::Phone)
++            .subtitle(l.among(
++                "录屏时在手指点到的地方显示一个白点，松手后淡出",
++                "錄影時在手指點到的地方顯示一個白點，鬆手後淡出",
++                "Shows a white dot where a finger touches while recording, fading after release",
++            ))
++            .trail(Trail::Switch(s.record_touch)),
++    ]);
++    out.extend(hits(&record.rows, &[Action::Toggle(Switch::RecordTouch)]));
++    y = widgets::footnote(&mut c, t, f, record.bottom, l.among(
++        "开关已能保存；这一版的录屏合成帧还没有接管，白点要等录屏管线接上才画得出来。",
++        "開關已能儲存；這一版的錄影合成帧還沒有接管，白點要等錄影管線接上才畫得出來。",
++        "The switch is kept; this build has no recording compositor yet, so the dot waits for one.",
++    ));
+     y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
+     let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
+     out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
+@@ -930,6 +948,11 @@ pub fn install(cx: &Ctx) -> Frame {
+         out.extend(hits(&options.rows, &[Action::Toggle(Switch::KeepRecovery)]));
+         y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::install::FLASH_SKYWARD_AGAIN_NOTE));
+     }
++    // 页脚品牌（2026-12-28 从 V6.2 移植）：版本号取构建时写进二进制的 VERSION。
++    let brand = format!("卑鄙坑Baby Recovery {VERSION}");
++    let footer = y + t.m.dp(26.0);
++    c.text_center(&f.body, &brand, t.m.w as f32 / 2.0, footer, t.m.dp(8.0), t.pal.value);
++    let y = footer + t.m.dp(10.0);
+     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::INSTALL), top)
+ }
+ 
